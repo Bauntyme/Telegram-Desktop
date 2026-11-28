@@ -106,7 +106,8 @@ jobs:
         if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
         run: |
           set CARGO_INCREMENTAL=0
-          call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent patches msys64 python NuGet jom rust lzma xz zlib mozjpeg openssl3 opus rnnoise libiconv gas-preprocessor dav1d openh264 libavif libwebp libjxl libvpx liblcms2 nv-codec-headers regex ffmpeg libheif openal-soft stackwalk breakpad crashpad qt6_windows7 tg_angle
+          set SKIP_DUMPSYMS=1
+          call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent patches msys64 python NuGet jom gyp rust lzma zlib mozjpeg openssl3 opus rnnoise gas-preprocessor dav1d openh264 libavif libwebp libjxl libvpx liblcms2 nv-codec-headers regex ffmpeg libheif openal-soft breakpad qt6_windows7 tg_angle
 
       - name: Save ThirdParty Cache
         if: steps.tp-cache.outputs.cache-hit != 'true'
