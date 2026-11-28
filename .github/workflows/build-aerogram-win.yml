@@ -31,19 +31,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
-      - name: Clean up preinstalled software
-        shell: pwsh
-        run: |
-          $before = (Get-PSDrive C).Free / 1GB
-          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
-          wsl --shutdown 2> $null
-          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
-          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
-          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
-          exit 0
-
       - name: Prepare directories
         run: |
           mkdir %userprofile%\TBuild\Libraries\win64
@@ -51,10 +38,9 @@ jobs:
           echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
           echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
 
-      - name: Checkout repo & shallow submodules
+      - name: Checkout repo root
         uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
           path: ${{ env.TBUILD }}\Telegram-Desktop
 
@@ -74,21 +60,53 @@ jobs:
         with:
           path: ${{ env.LibrariesPath }}
           key: aerogram-win64-final-v2-${{ env.CACHE_KEY }}
+          lookup-only: true
 
-      - name: Restore ThirdParty Cache
+      - name: Check ThirdParty Cache
         id: tp-cache
+        if: steps.final-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.TBUILD }}\ThirdParty
           key: aerogram-win64-tp-v2-${{ env.CACHE_KEY }}
+          lookup-only: true
 
-      - name: Restore Base Libs Cache
+      - name: Check Base Libs Cache
         id: base-cache
         if: steps.final-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LibrariesPath }}
           key: aerogram-win64-base-v2-${{ env.CACHE_KEY }}
+          lookup-only: true
+
+      - name: Clean up preinstalled software
+        if: steps.final-cache.outputs.cache-hit != 'true' && (steps.tp-cache.outputs.cache-hit != 'true' || steps.base-cache.outputs.cache-hit != 'true')
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Init submodules if building Stage 1
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cd "$TBUILD/Telegram-Desktop"
+          git submodule update --init --depth=1 --recursive
+
+      - name: Restore ThirdParty Cache
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.tp-cache.outputs.cache-hit == 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: aerogram-win64-tp-v2-${{ env.CACHE_KEY }}
 
       - uses: Eden-CI/msvc-dev-cmd@master
         if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
@@ -98,6 +116,7 @@ jobs:
           toolset: "14.44"
 
       - name: Configure NuGet sources
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
         run: |
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
           nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
@@ -110,7 +129,7 @@ jobs:
           call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent patches msys64 python NuGet jom gyp rust lzma zlib mozjpeg openssl3 opus rnnoise gas-preprocessor dav1d openh264 libavif libwebp libjxl libvpx liblcms2 nv-codec-headers regex ffmpeg libheif openal-soft breakpad qt6_windows7 tg_angle
 
       - name: Save ThirdParty Cache
-        if: steps.tp-cache.outputs.cache-hit != 'true'
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.tp-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.TBUILD }}\ThirdParty
@@ -129,17 +148,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
-      - name: Clean up preinstalled software
-        shell: pwsh
-        run: |
-          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
-          wsl --shutdown 2> $null
-          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
-          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
-          exit 0
-
       - name: Prepare directories
         run: |
           mkdir %userprofile%\TBuild\Libraries\win64
@@ -147,17 +155,11 @@ jobs:
           echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
           echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
 
-      - name: Checkout repo & cmake submodule
+      - name: Checkout repo root
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           path: ${{ env.TBUILD }}\Telegram-Desktop
-
-      - name: Init cmake submodule for prepare.py
-        shell: bash
-        run: |
-          cd "$TBUILD/Telegram-Desktop"
-          git submodule update --init --depth=1 cmake
 
       - name: Compute SDK and Cache Key
         shell: bash
@@ -175,6 +177,7 @@ jobs:
         with:
           path: ${{ env.LibrariesPath }}
           key: aerogram-win64-final-v2-${{ env.CACHE_KEY }}
+          lookup-only: true
 
       - name: Check Qt Cache
         id: qt-cache
@@ -183,13 +186,32 @@ jobs:
         with:
           path: ${{ env.LibrariesPath }}
           key: aerogram-win64-qt-v2-${{ env.CACHE_KEY }}
+          lookup-only: true
+
+      - name: Clean up preinstalled software
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.qt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          exit 0
+
+      - name: Init cmake submodule for prepare.py
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.qt-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cd "$TBUILD/Telegram-Desktop"
+          git submodule update --init --depth=1 cmake
 
       - name: Restore ThirdParty & Base Caches
         if: steps.final-cache.outputs.cache-hit != 'true' && steps.qt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ${{ env.TBUILD }}\ThirdParty
+          path: ${{ env.TBUILD }}\ThirdParty
           key: aerogram-win64-tp-v2-${{ env.CACHE_KEY }}
 
       - name: Restore Base Libraries
@@ -226,17 +248,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
-      - name: Clean up preinstalled software
-        shell: pwsh
-        run: |
-          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
-          wsl --shutdown 2> $null
-          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
-          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
-          exit 0
-
       - name: Prepare directories
         run: |
           mkdir %userprofile%\TBuild\Libraries\win64
@@ -244,17 +255,11 @@ jobs:
           echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
           echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
 
-      - name: Checkout repo & cmake submodule
+      - name: Checkout repo root
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           path: ${{ env.TBUILD }}\Telegram-Desktop
-
-      - name: Init cmake submodule for prepare.py
-        shell: bash
-        run: |
-          cd "$TBUILD/Telegram-Desktop"
-          git submodule update --init --depth=1 cmake
 
       - name: Compute SDK and Cache Key
         shell: bash
@@ -272,6 +277,26 @@ jobs:
         with:
           path: ${{ env.LibrariesPath }}
           key: aerogram-win64-final-v2-${{ env.CACHE_KEY }}
+          lookup-only: true
+
+      - name: Clean up preinstalled software
+        if: steps.final-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          exit 0
+
+      - name: Init cmake submodule for prepare.py
+        if: steps.final-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cd "$TBUILD/Telegram-Desktop"
+          git submodule update --init --depth=1 cmake
 
       - name: Restore ThirdParty & Qt Caches
         if: steps.final-cache.outputs.cache-hit != 'true'
@@ -339,6 +364,25 @@ jobs:
           Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
           exit 0
 
+      - name: Expand Windows pagefile to prevent C1060/C3859
+        shell: pwsh
+        run: |
+          try {
+            $cs = Get-CimInstance Win32_ComputerSystem
+            if ($cs.AutomaticManagedPagefile) {
+              Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false }
+            }
+            $pf = Get-CimInstance Win32_PageFileSetting
+            if ($pf) {
+              $pf | ForEach-Object { Set-CimInstance -InputObject $_ -Property @{ InitialSize = 16384; MaximumSize = 32768 } }
+            } else {
+              New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = "C:\pagefile.sys"; InitialSize = 16384; MaximumSize = 32768 } | Out-Null
+            }
+          } catch {
+            Write-Host "Pagefile notice: $_"
+          }
+          Get-CimInstance Win32_PageFileUsage | Select-Object Name, AllocatedBaseSize, CurrentUsage
+
       - name: Prepare directories
         run: |
           mkdir %userprofile%\TBuild\Libraries\win64
@@ -370,6 +414,11 @@ jobs:
           sdk: ${{ env.SDK }}
           toolset: "14.44"
 
+      - name: Ensure Ninja is available
+        run: |
+          where ninja >nul 2>&1 || choco install ninja -y --no-progress
+          ninja --version
+
       - name: Restore ThirdParty Cache
         uses: actions/cache/restore@v4
         with:
@@ -400,20 +449,23 @@ jobs:
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
           nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
 
-      - name: Configure & Build AeroGram Release x64
+      - name: Configure & Build AeroGram Release x64 (Ninja, Low-Memory)
         run: |
           cd %TBUILD%\Telegram-Desktop\Telegram
           call configure.bat ^
-          x64 ^
-          -D TDESKTOP_API_ID=23670216 ^
-          -D TDESKTOP_API_HASH=425e2d76316f01470824001110792bc8 ^
-          -D CMAKE_CONFIGURATION_TYPES=Release ^
-          -D DESKTOP_APP_SPECIAL_TARGET=win64 ^
-          -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
-          -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON ^
-          -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF
+          "-GNinja Multi-Config" ^
+          -DTDESKTOP_API_ID=23670216 ^
+          -DTDESKTOP_API_HASH=425e2d76316f01470824001110792bc8 ^
+          -DCMAKE_CONFIGURATION_TYPES=Release ^
+          -DDESKTOP_APP_SPECIAL_TARGET=win64 ^
+          -DDESKTOP_APP_ENABLE_LTO=OFF ^
+          -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+          -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON ^
+          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
 
-          cmake --build ..\out --config Release --target Telegram --parallel
+          if errorlevel 1 exit /b 1
+          cmake --build ..\out --config Release --target Telegram --parallel 3
 
       - name: Build One-Click Installer (AeroGram-Setup.exe) & Portable ZIP
         shell: pwsh
@@ -457,6 +509,7 @@ jobs:
           }
           Copy-Item "$relDir\AeroGram-Setup.exe" "$stage\AeroGram-Setup.exe"
           Get-ChildItem $stage -Filter "AeroGram-*" | Select-Object Name, Length
+          exit 0
 
       - name: Upload AeroGram Windows Artifacts
         uses: actions/upload-artifact@v4

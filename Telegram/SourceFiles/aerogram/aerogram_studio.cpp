@@ -27,6 +27,7 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
+#include "mainwindow.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
@@ -133,7 +134,6 @@ void RepaintAllWindows() {
 
 void VerifyPinBox(
 		not_null<Ui::GenericBox*> box,
-		not_null<Window::SessionController*> controller,
 		Fn<void()> onSuccess) {
 	box->setTitle(rpl::single(u"Maxfiy Chatlar Seyfi"_q));
 	box->setWidth(st::boxWidth);
@@ -559,7 +559,7 @@ void ShowVaultBox(
 		return;
 	}
 	if (!verified) {
-		controller->show(Box(VerifyPinBox, controller, [=] {
+		controller->show(Box(VerifyPinBox, [=] {
 			controller->show(Box(BuildVaultBox, controller));
 		}));
 		return;
