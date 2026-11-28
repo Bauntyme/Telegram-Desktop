@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/notifications_manager.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_reactions_notify_settings.h"
 #include "api/api_updates.h"
 #include "apiwrap.h"
@@ -359,6 +360,8 @@ System::SkipState System::computeSkipState(
 		? item->specialNotificationPeer()
 		: notification.reactionOrVoteSender;
 	if (Core::Quitting()) {
+		return { SkipState::Skip };
+	} else if (AeroGram::Vault::IsHidden(thread->peer()->id.value)) {
 		return { SkipState::Skip };
 	} else if (!Core::App().settings().notifyFromAll()
 		&& &thread->session().account() != &Core::App().domain().active()) {

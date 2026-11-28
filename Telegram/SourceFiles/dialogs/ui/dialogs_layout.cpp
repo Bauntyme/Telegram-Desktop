@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/ui/dialogs_layout.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "base/options.h"
 #include "base/unixtime.h"
 #include "core/ui_integration.h"
@@ -451,6 +452,20 @@ void PaintDialogDate(
 	PaintRowTopRight(p, resolved.text, rectForName, context, resolved.width);
 }
 
+void PaintGhostPill(QPainter &p, int x, int y, int width, int height) {
+	if (width <= 8 || height <= 6) {
+		return;
+	}
+	const auto pad = 3;
+	const auto r = QRect(x, y + pad, width, height - pad * 2);
+	p.save();
+	p.setPen(Qt::NoPen);
+	p.setBrush(st::dialogsTextFgService);
+	p.setOpacity(0.24);
+	p.drawRoundedRect(r, 4, 4);
+	p.restore();
+}
+
 template <typename PaintItemCallback>
 void PaintRow(
 		Painter &p,
@@ -479,6 +494,11 @@ void PaintRow(
 	const auto history = entry->asHistory();
 	const auto thread = entry->asThread();
 	const auto sublist = entry->asSublist();
+	const auto ghostMasked = AeroGram::Studio::GhostBlurEnabled()
+		&& !context.selected
+		&& !context.active
+		&& !context.narrow
+		&& (history != nullptr);
 
 	auto bg = context.active
 		? st::dialogsBgActive
@@ -764,26 +784,35 @@ void PaintRow(
 				: context.selected
 				? st::dialogsTextFgOver
 				: st::dialogsTextFg);
-			cache.draw(p, {
-				.position = { nameleft, texttop },
-				.availableWidth = availableWidth,
-				.palette = &(supportMode
-					? (context.active
-						? st::dialogsTextPaletteTakenActive
-						: context.selected
-						? st::dialogsTextPaletteTakenOver
-						: st::dialogsTextPaletteTaken)
-					: (context.active
-						? st::dialogsTextPaletteDraftActive
-						: context.selected
-						? st::dialogsTextPaletteDraftOver
-						: st::dialogsTextPaletteDraft)),
-				.spoiler = Text::DefaultSpoilerCache(),
-				.now = context.now,
-				.pausedEmoji = context.paused || On(PowerSaving::kEmojiChat),
-				.pausedSpoiler = context.paused || On(PowerSaving::kChatSpoiler),
-				.elisionLines = 1,
-			});
+			if (ghostMasked) {
+				PaintGhostPill(
+					p,
+					nameleft,
+					texttop,
+					std::min(availableWidth, 168),
+					st::dialogsTextFont->height);
+			} else {
+				cache.draw(p, {
+					.position = { nameleft, texttop },
+					.availableWidth = availableWidth,
+					.palette = &(supportMode
+						? (context.active
+							? st::dialogsTextPaletteTakenActive
+							: context.selected
+							? st::dialogsTextPaletteTakenOver
+							: st::dialogsTextPaletteTaken)
+						: (context.active
+							? st::dialogsTextPaletteDraftActive
+							: context.selected
+							? st::dialogsTextPaletteDraftOver
+							: st::dialogsTextPaletteDraft)),
+					.spoiler = Text::DefaultSpoilerCache(),
+					.now = context.now,
+					.pausedEmoji = context.paused || On(PowerSaving::kEmojiChat),
+					.pausedSpoiler = context.paused || On(PowerSaving::kChatSpoiler),
+					.elisionLines = 1,
+				});
+			}
 		}
 	} else if (!item) {
 		if (hintDateShown) {
@@ -832,7 +861,16 @@ void PaintRow(
 			PaintDialogDate(p, entry, fakeRow, date, rectForName, context);
 		}
 
-		paintItemCallback(nameleft, namewidth);
+		if (ghostMasked) {
+			PaintGhostPill(
+				p,
+				nameleft,
+				texttop,
+				std::min(namewidth, 168),
+				st::dialogsTextFont->height);
+		} else {
+			paintItemCallback(nameleft, namewidth);
+		}
 	} else {
 		if (hintDateShown) {
 			PaintDialogDate(p, entry, fakeRow, date, rectForName, context);
@@ -988,11 +1026,20 @@ void PaintRow(
 			: context.selected
 			? st::dialogsNameFgOver
 			: st::dialogsNameFg);
-		rowName.draw(p, {
-			.position = rectForName.topLeft(),
-			.availableWidth = rectForName.width(),
-			.elisionLines = 1,
-		});
+		if (ghostMasked) {
+			PaintGhostPill(
+				p,
+				rectForName.left(),
+				rectForName.top(),
+				std::min(rectForName.width(), 132),
+				st::semiboldFont->height);
+		} else {
+			rowName.draw(p, {
+				.position = rectForName.topLeft(),
+				.availableWidth = rectForName.width(),
+				.elisionLines = 1,
+			});
+		}
 		if (drawMuteIcon) {
 			const auto &muteIcon = ThreeStateIcon(
 				st::dialogsMuteIcon,
@@ -1030,11 +1077,20 @@ void PaintRow(
 			: (context.selected
 				? st::dialogsNameFgOver
 				: st::dialogsNameFg));
-		rowName.draw(p, {
-			.position = rectForName.topLeft(),
-			.availableWidth = rectForName.width(),
-			.elisionLines = 1,
-		});
+		if (ghostMasked) {
+			PaintGhostPill(
+				p,
+				rectForName.left(),
+				rectForName.top(),
+				std::min(rectForName.width(), 132),
+				st::semiboldFont->height);
+		} else {
+			rowName.draw(p, {
+				.position = rectForName.topLeft(),
+				.availableWidth = rectForName.width(),
+				.elisionLines = 1,
+			});
+		}
 	}
 
 	if (const auto tags = context.chatsFilterTags) {

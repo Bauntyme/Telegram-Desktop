@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_main.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_cloud_password.h"
 #include "api/api_credits.h"
 #include "api/api_global_privacy.h"
@@ -431,6 +432,14 @@ void BuildSectionButtons(SectionBuilder &builder) {
 			.shown = std::move(shownProducer),
 		});
 	}
+
+	builder.addButton({
+		.id = u"main/aerogram-studio"_q,
+		.title = rpl::single(u"AeroGram Studio"_q),
+		.icon = { &st::menuIconLock },
+		.onClick = [=] { AeroGram::Studio::ShowStudioBox(controller); },
+		.keywords = { u"aerogram"_q, u"vault"_q, u"seyf"_q, u"ghost"_q, u"studio"_q },
+	});
 
 	builder.addSectionButton({
 		.title = tr::lng_settings_advanced(),

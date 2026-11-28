@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/dialogs_widget.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_authorizations.h"
 #include "api/api_chat_filters.h"
 #include "apiwrap.h"
@@ -4009,6 +4010,11 @@ QString Widget::validateSearchQuery() {
 void Widget::applySearchUpdate() {
 	auto copy = _searchState;
 	copy.query = validateSearchQuery();
+	if (AeroGram::Vault::MatchesPin(copy.query)) {
+		cancelSearch({ .forceFullCancel = true });
+		AeroGram::Vault::ShowVaultBox(controller(), true);
+		return;
+	}
 	if (Ui::ScreenReaderModeActive() && !copy.query.isEmpty()) {
 		_searchEngaged = true;
 	}

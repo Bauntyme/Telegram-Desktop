@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_chat_participants.h"
 #include "api/api_text_entities.h"
 #include "api/api_updates.h"
@@ -3473,7 +3474,9 @@ bool History::trackUnreadMessages() const {
 }
 
 bool History::shouldBeInChatList() const {
-	if (peer->migrateTo() || !folderKnown()) {
+	if (AeroGram::Vault::IsHidden(peer->id.value)) {
+		return false;
+	} else if (peer->migrateTo() || !folderKnown()) {
 		return false;
 	} else if (const auto community = peer->asChannel()
 		; community && community->isCommunity()) {

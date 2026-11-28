@@ -102,6 +102,7 @@ struct Labeled {
 		{ C::FolderNext, tr::lng_shortcuts_folder_next() },
 		{ C::FolderPrevious, tr::lng_shortcuts_folder_previous() },
 		{ C::ShowArchive, tr::lng_shortcuts_archive() },
+		{ C::OpenVault, rpl::single(u"Maxfiy Seyf (AeroGram)"_q) },
 		{ C::ShowContacts, tr::lng_shortcuts_contacts() },
 		separator,
 		{ C::ReadChat, tr::lng_shortcuts_read_chat() },

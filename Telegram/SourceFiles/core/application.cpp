@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/application.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "data/data_abstract_structure.h"
 #include "data/data_channel.h"
 #include "data/data_forum.h"
@@ -2192,6 +2193,17 @@ void Application::startShortcuts() {
 			if (!passcodeLocked() && _domain->local().hasLocalPasscode()) {
 				maybeLockByPasscode();
 				return true;
+			}
+			return false;
+		});
+		request->check(Command::OpenVault) && request->handle([=] {
+			if (!passcodeLocked()) {
+				if (const auto w = activeWindow()) {
+					if (const auto sc = w->sessionController()) {
+						AeroGram::Vault::ShowVaultBox(sc, false);
+						return true;
+					}
+				}
 			}
 			return false;
 		});

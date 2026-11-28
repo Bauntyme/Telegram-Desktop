@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_peer_menu.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_filters.h"
 #include "api/api_chat_participants.h"
@@ -319,6 +320,7 @@ private:
 	void addToggleFolder();
 	void addToggleUnreadMark();
 	void addToggleArchive();
+	void addToggleVault();
 	void addClearHistory();
 	void addDeleteChat();
 	void addLeaveChat();
@@ -887,6 +889,23 @@ void Filler::addToggleArchive() {
 		Data::HistoryUpdate::Flag::Folder
 	) | rpl::map(label);
 	SetActionText(archiveAction, std::move(actionText));
+}
+
+void Filler::addToggleVault() {
+	if (!_peer || _topic || _request.section == Section::SubsectionTabsMenu) {
+		return;
+	}
+	const auto history = _request.key.history();
+	if (!history) {
+		return;
+	}
+	const auto isHidden = AeroGram::Vault::IsHidden(_peer->id.value);
+	_addAction(
+		isHidden ? u"Seyfdan chiqarish"_q : u"Maxfiy seyfga yashirish"_q,
+		[=, controller = _controller] {
+			AeroGram::Vault::ToggleHidden(controller, history);
+		},
+		&st::menuIconLock);
 }
 
 void Filler::addClearHistory() {
@@ -1944,6 +1963,7 @@ void Filler::fillContextMenuActions() {
 	addUngroup();
 	addHidePromotion();
 	addToggleArchive();
+	addToggleVault();
 	addTogglePin();
 	if (ViewProfileInChatsListContextMenu.value()) {
 		addInfo();

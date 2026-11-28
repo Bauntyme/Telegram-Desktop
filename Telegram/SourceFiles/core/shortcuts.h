@@ -17,6 +17,7 @@ namespace Shortcuts {
 enum class Command {
 	Close,
 	Lock,
+	OpenVault,
 	Minimize,
 	Quit,
 	ReopenClosedWindow,

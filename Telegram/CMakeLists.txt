@@ -2086,6 +2086,8 @@ PRIVATE
     settings/sections/settings_local_passcode.h
     settings/sections/settings_local_storage.cpp
     settings/sections/settings_local_storage.h
+    aerogram/aerogram_studio.cpp
+    aerogram/aerogram_studio.h
     settings/sections/settings_main.cpp
     settings/sections/settings_main.h
     settings/settings_recent_searches.cpp
@@ -2998,7 +3000,7 @@ else()
         set(bundle_identifier "com.tdesktop.Telegram")
     endif()
     set(bundle_entitlements "Telegram.entitlements")
-    set(output_name "Telegram")
+    set(output_name "AeroGram")
 endif()
 
 if (CMAKE_GENERATOR STREQUAL Xcode)
