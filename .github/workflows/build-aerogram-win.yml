@@ -97,13 +97,16 @@ jobs:
           sdk: ${{ env.SDK }}
           toolset: "14.44"
 
+      - name: Configure NuGet sources
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
       - name: Build Stage 1 (ThirdParty + Codecs + FFmpeg + ANGLE)
         if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
         run: |
-          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages" & exit 0
-          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
           set CARGO_INCREMENTAL=0
-          %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent patches msys64 python NuGet jom rust lzma xz zlib mozjpeg openssl3 opus rnnoise libiconv gas-preprocessor dav1d openh264 libavif libwebp libjxl libvpx liblcms2 nv-codec-headers regex ffmpeg libheif openal-soft stackwalk breakpad crashpad qt6_windows7 tg_angle
+          call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent patches msys64 python NuGet jom rust lzma xz zlib mozjpeg openssl3 opus rnnoise libiconv gas-preprocessor dav1d openh264 libavif libwebp libjxl libvpx liblcms2 nv-codec-headers regex ffmpeg libheif openal-soft stackwalk breakpad crashpad qt6_windows7 tg_angle
 
       - name: Save ThirdParty Cache
         if: steps.tp-cache.outputs.cache-hit != 'true'
@@ -199,7 +202,8 @@ jobs:
       - name: Build Qt 6.12.0 Release & prune Qt build tree
         if: steps.final-cache.outputs.cache-hit != 'true' && steps.qt-cache.outputs.cache-hit != 'true'
         run: |
-          %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent qt_6.12.0
+          call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent qt_6.12.0
+          if errorlevel 1 exit /b 1
           if exist "%LibrariesPath%\qt_6.12.0" rd /s /q "%LibrariesPath%\qt_6.12.0"
 
       - name: Save Qt Cache
@@ -281,7 +285,8 @@ jobs:
         if: steps.final-cache.outputs.cache-hit != 'true'
         run: |
           set CARGO_INCREMENTAL=0
-          %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent tg_owt tde2e tlottie wallet-engine tdesktop_rust
+          call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent tg_owt tde2e tlottie wallet-engine tdesktop_rust
+          if errorlevel 1 exit /b 1
 
       - name: Prune intermediate build files
         if: steps.final-cache.outputs.cache-hit != 'true'
@@ -377,10 +382,13 @@ jobs:
           printf 'static const char *AlphaPrivateKey = "%s";\n' \
             "$(random_key)" > "$TBUILD/DesktopPrivate/alpha_private.h"
 
+      - name: Configure NuGet sources
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
       - name: Configure & Build AeroGram Release x64
         run: |
-          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages" & exit 0
-          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
           cd %TBUILD%\Telegram-Desktop\Telegram
           call configure.bat ^
           x64 ^
