@@ -451,21 +451,11 @@ jobs:
 
       - name: Configure & Build AeroGram Release x64 (Ninja, Low-Memory)
         run: |
-          cd %TBUILD%\Telegram-Desktop\Telegram
-          call configure.bat ^
-          "-GNinja Multi-Config" ^
-          -DTDESKTOP_API_ID=23670216 ^
-          -DTDESKTOP_API_HASH=425e2d76316f01470824001110792bc8 ^
-          -DCMAKE_CONFIGURATION_TYPES=Release ^
-          -DDESKTOP_APP_SPECIAL_TARGET=win64 ^
-          -DDESKTOP_APP_ENABLE_LTO=OFF ^
-          -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
-          -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON ^
-          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
-          -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
-
+          cd /d %TBUILD%\Telegram-Desktop\Telegram
+          call configure.bat -G "Ninja Multi-Config" -D TDESKTOP_API_ID=23670216 -D TDESKTOP_API_HASH=425e2d76316f01470824001110792bc8 -D CMAKE_CONFIGURATION_TYPES=Release -D DESKTOP_APP_SPECIAL_TARGET=win64 -D DESKTOP_APP_ENABLE_LTO=OFF -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF
           if errorlevel 1 exit /b 1
           cmake --build ..\out --config Release --target Telegram --parallel 3
+          if errorlevel 1 exit /b 1
 
       - name: Build One-Click Installer (AeroGram-Setup.exe) & Portable ZIP
         shell: pwsh
