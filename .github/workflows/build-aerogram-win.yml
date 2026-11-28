@@ -147,11 +147,17 @@ jobs:
           echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
           echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
 
-      - name: Checkout repo (no submodules needed for Qt prep)
+      - name: Checkout repo & cmake submodule
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           path: ${{ env.TBUILD }}\Telegram-Desktop
+
+      - name: Init cmake submodule for prepare.py
+        shell: bash
+        run: |
+          cd "$TBUILD/Telegram-Desktop"
+          git submodule update --init --depth=1 cmake
 
       - name: Compute SDK and Cache Key
         shell: bash
@@ -238,11 +244,17 @@ jobs:
           echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
           echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
 
-      - name: Checkout repo
+      - name: Checkout repo & cmake submodule
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           path: ${{ env.TBUILD }}\Telegram-Desktop
+
+      - name: Init cmake submodule for prepare.py
+        shell: bash
+        run: |
+          cd "$TBUILD/Telegram-Desktop"
+          git submodule update --init --depth=1 cmake
 
       - name: Compute SDK and Cache Key
         shell: bash
