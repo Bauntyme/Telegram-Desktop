@@ -21,6 +21,39 @@ namespace Studio {
 [[nodiscard]] bool GhostBlurEnabled();
 void SetGhostBlurEnabled(bool enabled);
 
+[[nodiscard]] bool StealthModeEnabled();
+void SetStealthModeEnabled(bool enabled);
+
+[[nodiscard]] bool ScreenshotProtectionEnabled();
+void SetScreenshotProtectionEnabled(bool enabled);
+[[nodiscard]] rpl::producer<bool> ScreenshotProtectionValue();
+
+[[nodiscard]] bool GhostDontReadMessages();
+void SetGhostDontReadMessages(bool enabled);
+
+[[nodiscard]] bool GhostDontSendTyping();
+void SetGhostDontSendTyping(bool enabled);
+
+[[nodiscard]] bool GhostStayOffline();
+void SetGhostStayOffline(bool enabled);
+
+[[nodiscard]] bool GhostHideStoryViews();
+void SetGhostHideStoryViews(bool enabled);
+
+[[nodiscard]] bool AnyGhostEnabled();
+void SetAllGhostEnabled(bool enabled);
+
+[[nodiscard]] bool ForwardWithoutAuthor();
+void SetForwardWithoutAuthor(bool enabled);
+
+[[nodiscard]] bool ForwardWithoutCaption();
+void SetForwardWithoutCaption(bool enabled);
+
+[[nodiscard]] bool ConfirmBeforeCall();
+void SetConfirmBeforeCall(bool enabled);
+
+void ResetAllSettings();
+
 void ShowStudioBox(not_null<Window::SessionController*> controller);
 
 } // namespace Studio

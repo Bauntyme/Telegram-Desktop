@@ -434,11 +434,20 @@ void BuildSectionButtons(SectionBuilder &builder) {
 	}
 
 	builder.addButton({
-		.id = u"main/aerogram-studio"_q,
-		.title = rpl::single(u"AeroGram Studio"_q),
-		.icon = { &st::menuIconLock },
+		.id = u"main/aerogram-settings"_q,
+		.title = rpl::single(u"AeroGram Settings"_q),
+		.icon = { &st::menuIconStealth },
 		.onClick = [=] { AeroGram::Studio::ShowStudioBox(controller); },
-		.keywords = { u"aerogram"_q, u"vault"_q, u"seyf"_q, u"ghost"_q, u"studio"_q },
+		.keywords = {
+			u"aerogram"_q,
+			u"settings"_q,
+			u"vault"_q,
+			u"seyf"_q,
+			u"ghost"_q,
+			u"privacy"_q,
+			u"proxy"_q,
+			u"studio"_q,
+		},
 	});
 
 	builder.addSectionButton({

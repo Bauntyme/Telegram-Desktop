@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/crc32hash.h"
 #include "base/options.h"
 #include "core/application.h"
+#include "aerogram/aerogram_studio.h"
+#include "core/core_screenshot_protection.h"
 #include "core/sandbox.h"
 #include "core/shortcuts.h"
 #include "core/update_channel.h"
@@ -590,6 +592,10 @@ void MainWindow::init() {
 
 	updateTitle();
 	updateWindowIcon();
+	Core::App().screenshotProtection().addContentReason(
+		this,
+		AeroGram::Studio::ScreenshotProtectionValue(),
+		lifetime());
 }
 
 void MainWindow::handleStateChanged(Qt::WindowState state) {

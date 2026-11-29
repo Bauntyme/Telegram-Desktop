@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "calls/calls_instance.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "apiwrap.h"
 #include "base/unixtime.h"
 #include "boxes/abstract_box.h" // Ui::show().
@@ -214,6 +215,19 @@ void Instance::startOutgoingCall(
 			tr::now,
 			lt_user,
 			user->name())));
+		return;
+	}
+	if (!args.isConfirmed && AeroGram::Studio::ConfirmBeforeCall()) {
+		auto confirmed = args;
+		confirmed.isConfirmed = true;
+		Ui::show(Ui::MakeConfirmBox({
+			.text = rpl::single(
+				u"«%1» ga qo‘ng‘iroq qilinsinmi?"_q.arg(user->name())),
+			.confirmed = crl::guard(this, [=](Fn<void()> &&close) {
+				close();
+				startOutgoingCall(user, confirmed);
+			}),
+		}));
 		return;
 	}
 	requestPermissionsOrFail(crl::guard(this, [=] {

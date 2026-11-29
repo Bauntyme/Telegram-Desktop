@@ -3,23 +3,33 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 */
 #include "aerogram/aerogram_studio.h"
 
+#include "api/api_updates.h"
 #include "base/flat_set.h"
+#include "base/options.h"
 #include "base/qt/qt_common_adapters.h"
+#include "boxes/connection_box.h"
 #include "core/application.h"
+#include "core/core_settings.h"
 #include "core/file_utilities.h"
 #include "core/version.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "dialogs/dialogs_entry.h"
 #include "dialogs/dialogs_indexed_list.h"
 #include "dialogs/dialogs_row.h"
 #include "history/history.h"
+#include "history/view/history_view_message.h"
+#include "history/view/history_view_quick_action.h"
+#include "info/profile/info_profile_actions.h"
 #include "lang/lang_keys.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include "mainwindow.h"
 #include "settings/cloud_password/settings_cloud_password_common.h"
 #include "settings/settings_common.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/vertical_list.h"
@@ -27,7 +37,6 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
-#include "mainwindow.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
 
@@ -49,6 +58,15 @@ namespace {
 struct StudioState {
 	bool loaded = false;
 	bool ghostBlur = false;
+	bool stealthMode = false;
+	bool screenshotProtection = false;
+	bool ghostDontRead = false;
+	bool ghostDontSendTyping = false;
+	bool ghostStayOffline = false;
+	bool ghostHideStoryViews = false;
+	bool forwardWithoutAuthor = false;
+	bool forwardWithoutCaption = false;
+	bool confirmBeforeCall = false;
 	QString pinHash;
 	base::flat_set<uint64> hiddenPeers;
 };
@@ -56,6 +74,11 @@ struct StudioState {
 StudioState &State() {
 	static StudioState s;
 	return s;
+}
+
+rpl::event_stream<bool> &ScreenshotStream() {
+	static rpl::event_stream<bool> stream;
+	return stream;
 }
 
 QString ConfigPath() {
@@ -92,6 +115,15 @@ void EnsureLoaded() {
 	}
 	const auto obj = doc.object();
 	s.ghostBlur = obj.value(u"ghostBlur"_q).toBool(false);
+	s.stealthMode = obj.value(u"stealthMode"_q).toBool(false);
+	s.screenshotProtection = obj.value(u"screenshotProtection"_q).toBool(false);
+	s.ghostDontRead = obj.value(u"ghostDontRead"_q).toBool(false);
+	s.ghostDontSendTyping = obj.value(u"ghostDontSendTyping"_q).toBool(false);
+	s.ghostStayOffline = obj.value(u"ghostStayOffline"_q).toBool(false);
+	s.ghostHideStoryViews = obj.value(u"ghostHideStoryViews"_q).toBool(false);
+	s.forwardWithoutAuthor = obj.value(u"forwardWithoutAuthor"_q).toBool(false);
+	s.forwardWithoutCaption = obj.value(u"forwardWithoutCaption"_q).toBool(false);
+	s.confirmBeforeCall = obj.value(u"confirmBeforeCall"_q).toBool(false);
 	s.pinHash = obj.value(u"pinHash"_q).toString();
 	const auto arr = obj.value(u"hiddenPeers"_q).toArray();
 	for (const auto &v : arr) {
@@ -117,6 +149,15 @@ void SaveConfig() {
 	}
 	QJsonObject obj;
 	obj.insert(u"ghostBlur"_q, s.ghostBlur);
+	obj.insert(u"stealthMode"_q, s.stealthMode);
+	obj.insert(u"screenshotProtection"_q, s.screenshotProtection);
+	obj.insert(u"ghostDontRead"_q, s.ghostDontRead);
+	obj.insert(u"ghostDontSendTyping"_q, s.ghostDontSendTyping);
+	obj.insert(u"ghostStayOffline"_q, s.ghostStayOffline);
+	obj.insert(u"ghostHideStoryViews"_q, s.ghostHideStoryViews);
+	obj.insert(u"forwardWithoutAuthor"_q, s.forwardWithoutAuthor);
+	obj.insert(u"forwardWithoutCaption"_q, s.forwardWithoutCaption);
+	obj.insert(u"confirmBeforeCall"_q, s.confirmBeforeCall);
 	obj.insert(u"pinHash"_q, s.pinHash);
 	obj.insert(u"hiddenPeers"_q, arr);
 	QFile f(ConfigPath());
@@ -130,6 +171,19 @@ void RepaintAllWindows() {
 	if (const auto w = Core::App().activeWindow()) {
 		w->widget()->update();
 	}
+}
+
+bool SetBool(bool &target, bool enabled, Fn<void()> after = nullptr) {
+	EnsureLoaded();
+	if (target == enabled) {
+		return false;
+	}
+	target = enabled;
+	SaveConfig();
+	if (after) {
+		after();
+	}
+	return true;
 }
 
 void VerifyPinBox(
@@ -375,28 +429,76 @@ void BuildVaultBox(
 void BuildStudioBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
-	box->setTitle(rpl::single(u"AeroGram Studio"_q));
+	box->setTitle(rpl::single(u"AeroGram Settings"_q));
 	box->setWidth(st::boxWideWidth);
 
 	const auto content = box->verticalLayout();
+	const auto accCount = int(Core::App().domain().accounts().size());
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
-		u"AeroGram Desktop %1 — C++/Qt dvigatelida qurilgan maxfiy va tezkor mijoz."_q
-			.arg(QString::fromLatin1(AppVersionStr)),
+		u"AeroGram Desktop %1 — Maxfiylik, Ghost rejim va barcha qulay boshqaruvlar (Akkauntlar: %2 / %3)."_q
+			.arg(QString::fromLatin1(AppVersionStr))
+			.arg(accCount)
+			.arg(Main::Domain::kMaxAccounts),
 		st::boxLabel));
 	Ui::AddSkip(content);
 
-	Ui::AddSubsectionTitle(content, rpl::single(u"Maxfiy Seyf & Xavfsizlik"_q));
+	const auto weakBox = base::make_weak(box);
+	const auto reopen = [=] {
+		if (const auto strong = weakBox.get()) {
+			strong->closeBox();
+		}
+		Studio::ShowStudioBox(controller);
+	};
+	const auto addToggle = [&](
+			const QString &title,
+			const style::icon &icon,
+			bool initial,
+			auto &&onChanged) {
+		const auto btn = Settings::AddButtonWithIcon(
+			content,
+			rpl::single(title),
+			st::settingsButton,
+			{ &icon });
+		btn->toggleOn(
+			rpl::single(initial)
+		)->toggledChanges(
+		) | rpl::on_next(
+			std::forward<decltype(onChanged)>(onChanged),
+			btn->lifetime());
+	};
+	const auto addSection = [&](const QString &title) {
+		Ui::AddSkip(content);
+		Ui::AddDivider(content);
+		Ui::AddSkip(content);
+		Ui::AddSubsectionTitle(content, rpl::single(title));
+	};
+
+	// 1. Maxfiy Seyf & Himoya
+	Ui::AddSubsectionTitle(content, rpl::single(u"Maxfiy Seyf & Himoya"_q));
 
 	Settings::AddButtonWithLabel(
 		content,
 		rpl::single(u"Maxfiy Chatlar Seyfi (Ctrl+Shift+H)"_q),
-		rpl::single(u"%1 ta yashirin"_q.arg(Vault::HiddenPeerIds().size())),
+		rpl::single(Studio::StealthModeEnabled()
+			? u"Maxfiy"_q
+			: u"%1 ta yashirin"_q.arg(Vault::HiddenPeerIds().size())),
 		st::settingsButton,
 		{ &st::menuIconLock }
 	)->setClickedCallback([=] {
 		Vault::ShowVaultBox(controller, false);
 	});
+
+	addToggle(
+		u"Stealth Mode (seyf sonini yashirish)"_q,
+		st::menuIconStealth,
+		Studio::StealthModeEnabled(),
+		[=](bool enabled) {
+			Studio::SetStealthModeEnabled(enabled);
+			controller->showToast(enabled
+				? u"Stealth Mode yoqildi — yashirin chatlar soni berkitildi"_q
+				: u"Stealth Mode o‘chirildi"_q);
+		});
 
 	Settings::AddButtonWithLabel(
 		content,
@@ -412,28 +514,190 @@ void BuildStudioBox(
 		});
 	});
 
-	const auto ghostToggle = Settings::AddButtonWithIcon(
+	addToggle(
+		u"Skrinshot va ekran yozishdan himoya"_q,
+		st::menuIconPermissions,
+		Studio::ScreenshotProtectionEnabled(),
+		[=](bool enabled) {
+			Studio::SetScreenshotProtectionEnabled(enabled);
+			controller->showToast(enabled
+				? u"Ekran himoyasi yoqildi — skrinshotlarda oyna qora chiqadi"_q
+				: u"Ekran himoyasi o‘chirildi"_q);
+		});
+
+	// 2. Ghost Rejim
+	addSection(u"Ghost rejimi (ko‘rinmaslik)"_q);
+
+	Settings::AddButtonWithLabel(
 		content,
-		rpl::single(u"Ghost Blur (chatlarni xiralashtirish)"_q),
+		rpl::single(u"Barcha Ghost funksiyalari (1 bosishda)"_q),
+		rpl::single(Studio::AnyGhostEnabled() ? u"Faol (o‘chirish)"_q : u"O‘chiq (yoqish)"_q),
 		st::settingsButton,
-		{ &st::menuIconArchive }
-	);
-	ghostToggle->toggleOn(
-		rpl::single(Studio::GhostBlurEnabled())
-	)->toggledChanges(
-	) | rpl::on_next([=](bool enabled) {
-		Studio::SetGhostBlurEnabled(enabled);
-		controller->showToast(enabled
-			? u"Ghost Blur yoqildi — chat nomlari sichqoncha borguncha berkitiladi"_q
-			: u"Ghost Blur o‘chirildi"_q);
-	}, ghostToggle->lifetime());
+		{ &st::menuIconStealth }
+	)->setClickedCallback([=] {
+		const auto next = !Studio::AnyGhostEnabled();
+		Studio::SetAllGhostEnabled(next);
+		controller->session().updates().updateOnline(crl::now());
+		controller->showToast(next
+			? u"Barcha Ghost funksiyalari yoqildi"_q
+			: u"Barcha Ghost funksiyalari o‘chirildi"_q);
+		reopen();
+	});
 
-	Ui::AddSkip(content);
-	Ui::AddDivider(content);
-	Ui::AddSkip(content);
-	Ui::AddSubsectionTitle(content, rpl::single(u"Akkauntlar & Ekotizim"_q));
+	addToggle(
+		u"O‘qilganligini yashirish (ko‘k belgi ketmaydi)"_q,
+		st::menuIconMarkUnread,
+		Studio::GhostDontReadMessages(),
+		[=](bool enabled) {
+			Studio::SetGhostDontReadMessages(enabled);
+			controller->showToast(enabled
+				? u"O‘qilganligini yashirish yoqildi"_q
+				: u"O‘qilganligini yashirish o‘chirildi"_q);
+		});
 
-	const auto accCount = int(Core::App().domain().accounts().size());
+	addToggle(
+		u"Onlayn holatini yashirish (doimo offline)"_q,
+		st::menuIconLock,
+		Studio::GhostStayOffline(),
+		[=](bool enabled) {
+			Studio::SetGhostStayOffline(enabled);
+			controller->session().updates().updateOnline(crl::now());
+			controller->showToast(enabled
+				? u"Offline Ghost rejimi yoqildi"_q
+				: u"Onlayn holati tiklandi"_q);
+		});
+
+	addToggle(
+		u"«Yozmoqda...» va ovoz statusini yashirish"_q,
+		st::menuIconEdit,
+		Studio::GhostDontSendTyping(),
+		[=](bool enabled) {
+			Studio::SetGhostDontSendTyping(enabled);
+		});
+
+	addToggle(
+		u"Hikoya (Story) ko‘rishlarini yashirish"_q,
+		st::menuIconShowInChat,
+		Studio::GhostHideStoryViews(),
+		[=](bool enabled) {
+			Studio::SetGhostHideStoryViews(enabled);
+		});
+
+	addToggle(
+		u"Ghost Blur (chat nomlari va matnni xiralashtirish)"_q,
+		st::menuIconArchive,
+		Studio::GhostBlurEnabled(),
+		[=](bool enabled) {
+			Studio::SetGhostBlurEnabled(enabled);
+			controller->showToast(enabled
+				? u"Ghost Blur yoqildi — sichqoncha borguncha berkitiladi"_q
+				: u"Ghost Blur o‘chirildi"_q);
+		});
+
+	// 3. Xabarlar, Tarjima va Qo‘ng‘iroqlar
+	addSection(u"Xabarlar, Tarjima va Qo‘ng‘iroqlar"_q);
+
+	addToggle(
+		u"Muallifsiz yo‘naltirish (Forward without author)"_q,
+		st::menuIconForward,
+		Studio::ForwardWithoutAuthor(),
+		[=](bool enabled) {
+			Studio::SetForwardWithoutAuthor(enabled);
+		});
+
+	addToggle(
+		u"Izohsiz yo‘naltirish (Forward without caption)"_q,
+		st::menuIconTagRemove,
+		Studio::ForwardWithoutCaption(),
+		[=](bool enabled) {
+			Studio::SetForwardWithoutCaption(enabled);
+		});
+
+	addToggle(
+		u"Qo‘ng‘iroqdan oldin tasdiqlash so‘rash"_q,
+		st::menuIconPhone,
+		Studio::ConfirmBeforeCall(),
+		[=](bool enabled) {
+			Studio::SetConfirmBeforeCall(enabled);
+		});
+
+	addToggle(
+		u"Xabarlarni tarjima qilish tugmasi (Translate)"_q,
+		st::menuIconTranslate,
+		Core::App().settings().translateButtonEnabled(),
+		[=](bool enabled) {
+			Core::App().settings().setTranslateButtonEnabled(enabled);
+			Core::App().saveSettingsDelayed();
+		});
+
+	using Quick = HistoryView::DoubleClickQuickAction;
+	const auto currentQuick = Core::App().settings().chatQuickAction();
+	Settings::AddButtonWithLabel(
+		content,
+		rpl::single(u"Xabarni ikki marta bosganda amal"_q),
+		rpl::single(currentQuick == Quick::React
+			? u"Reaksiya ❤️"_q
+			: u"Javob berish (Reply)"_q),
+		st::settingsButton,
+		{ &st::menuIconReplace }
+	)->setClickedCallback([=] {
+		const auto next = (Core::App().settings().chatQuickAction() == Quick::React)
+			? Quick::Reply
+			: Quick::React;
+		Core::App().settings().setChatQuickAction(next);
+		Core::App().saveSettingsDelayed();
+		controller->showToast(next == Quick::React
+			? u"Ikki marta bosish: Reaksiya ❤️"_q
+			: u"Ikki marta bosish: Javob berish (Reply)"_q);
+		reopen();
+	});
+
+	// 4. Interfeys, Profil & Tarmoq
+	addSection(u"Interfeys, Profil va Tarmoq"_q);
+
+	addToggle(
+		u"Profil va chatlarda ID raqamni ko‘rsatish"_q,
+		st::menuIconInfo,
+		base::options::lookup<bool>(Info::Profile::kOptionShowPeerIdBelowAbout).value(),
+		[=](bool enabled) {
+			base::options::lookup<bool>(Info::Profile::kOptionShowPeerIdBelowAbout).set(enabled);
+			Core::App().saveSettingsDelayed();
+		});
+
+	addToggle(
+		u"O‘qilmagan chatlarni ro‘yxat tepasida ko‘rsatish"_q,
+		st::menuIconPin,
+		base::options::lookup<bool>(Dialogs::kOptionDialogsUnreadOnTop).value(),
+		[=](bool enabled) {
+			base::options::lookup<bool>(Dialogs::kOptionDialogsUnreadOnTop).set(enabled);
+			Core::App().saveSettingsDelayed();
+		});
+
+	addToggle(
+		u"Keng xabar pufakchalari (ekran bo‘ylab)"_q,
+		st::menuIconChatBubble,
+		base::options::lookup<bool>(HistoryView::kOptionUnlimitedMessageWidth).value(),
+		[=](bool enabled) {
+			base::options::lookup<bool>(HistoryView::kOptionUnlimitedMessageWidth).set(enabled);
+			Core::App().saveSettingsDelayed();
+		});
+
+	Settings::AddButtonWithLabel(
+		content,
+		rpl::single(u"AeroGramProxy (Proksi serverlar)"_q),
+		rpl::single(Core::App().settings().proxy().isEnabled()
+			? u"Yoqilgan"_q
+			: u"Sozlash"_q),
+		st::settingsButton,
+		{ &st::menuIconNetwork }
+	)->setClickedCallback([=] {
+		controller->window().show(
+			ProxiesBoxController::CreateOwningBox(&controller->session().account()));
+	});
+
+	// 5. Akkauntlar, Ekotizim & Tiklash
+	addSection(u"Akkauntlar, Ekotizim va Tiklash"_q);
+
 	Settings::AddButtonWithLabel(
 		content,
 		rpl::single(u"Cheksiz Akkauntlar"_q),
@@ -448,7 +712,7 @@ void BuildStudioBox(
 
 	Settings::AddButtonWithLabel(
 		content,
-		rpl::single(u"Alohida TV uchun (46 ta jonli kanal)"_q),
+		rpl::single(u"Alohida TV (46 ta jonli kanal)"_q),
 		rpl::single(u"aerogram.website/tv"_q),
 		st::settingsButton,
 		{ &st::menuIconChannel }
@@ -466,6 +730,24 @@ void BuildStudioBox(
 		File::OpenUrl(u"https://aerogram.website/desktop/"_q);
 	});
 
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Barcha AeroGram sozlamalarini tiklash"_q),
+		st::settingsButton,
+		{ &st::menuIconRestore }
+	)->setClickedCallback([=] {
+		controller->show(Ui::MakeConfirmBox({
+			.text = rpl::single(u"AeroGram Settings ichidagi barcha maxsus funksiyalar asl holatiga qaytarilsinmi? (Seyf PIN kodi saqlanadi)"_q),
+			.confirmed = [=](Fn<void()> &&close) {
+				close();
+				Studio::ResetAllSettings();
+				controller->session().updates().updateOnline(crl::now());
+				controller->showToast(u"AeroGram sozlamalari asl holatiga qaytarildi"_q);
+				reopen();
+			},
+		}));
+	});
+
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 }
 
@@ -479,12 +761,131 @@ bool GhostBlurEnabled() {
 }
 
 void SetGhostBlurEnabled(bool enabled) {
+	SetBool(State().ghostBlur, enabled, RepaintAllWindows);
+}
+
+bool StealthModeEnabled() {
 	EnsureLoaded();
-	if (State().ghostBlur == enabled) {
-		return;
-	}
-	State().ghostBlur = enabled;
+	return State().stealthMode;
+}
+
+void SetStealthModeEnabled(bool enabled) {
+	SetBool(State().stealthMode, enabled);
+}
+
+bool ScreenshotProtectionEnabled() {
+	EnsureLoaded();
+	return State().screenshotProtection;
+}
+
+void SetScreenshotProtectionEnabled(bool enabled) {
+	SetBool(State().screenshotProtection, enabled, [=] {
+		ScreenshotStream().fire_copy(enabled);
+	});
+}
+
+rpl::producer<bool> ScreenshotProtectionValue() {
+	return rpl::single(ScreenshotProtectionEnabled())
+		| rpl::then(ScreenshotStream().events());
+}
+
+bool GhostDontReadMessages() {
+	EnsureLoaded();
+	return State().ghostDontRead;
+}
+
+void SetGhostDontReadMessages(bool enabled) {
+	SetBool(State().ghostDontRead, enabled);
+}
+
+bool GhostDontSendTyping() {
+	EnsureLoaded();
+	return State().ghostDontSendTyping;
+}
+
+void SetGhostDontSendTyping(bool enabled) {
+	SetBool(State().ghostDontSendTyping, enabled);
+}
+
+bool GhostStayOffline() {
+	EnsureLoaded();
+	return State().ghostStayOffline;
+}
+
+void SetGhostStayOffline(bool enabled) {
+	SetBool(State().ghostStayOffline, enabled);
+}
+
+bool GhostHideStoryViews() {
+	EnsureLoaded();
+	return State().ghostHideStoryViews;
+}
+
+void SetGhostHideStoryViews(bool enabled) {
+	SetBool(State().ghostHideStoryViews, enabled);
+}
+
+bool AnyGhostEnabled() {
+	EnsureLoaded();
+	const auto &s = State();
+	return s.ghostDontRead
+		|| s.ghostDontSendTyping
+		|| s.ghostStayOffline
+		|| s.ghostHideStoryViews;
+}
+
+void SetAllGhostEnabled(bool enabled) {
+	EnsureLoaded();
+	auto &s = State();
+	s.ghostDontRead = enabled;
+	s.ghostDontSendTyping = enabled;
+	s.ghostStayOffline = enabled;
+	s.ghostHideStoryViews = enabled;
 	SaveConfig();
+}
+
+bool ForwardWithoutAuthor() {
+	EnsureLoaded();
+	return State().forwardWithoutAuthor;
+}
+
+void SetForwardWithoutAuthor(bool enabled) {
+	SetBool(State().forwardWithoutAuthor, enabled);
+}
+
+bool ForwardWithoutCaption() {
+	EnsureLoaded();
+	return State().forwardWithoutCaption;
+}
+
+void SetForwardWithoutCaption(bool enabled) {
+	SetBool(State().forwardWithoutCaption, enabled);
+}
+
+bool ConfirmBeforeCall() {
+	EnsureLoaded();
+	return State().confirmBeforeCall;
+}
+
+void SetConfirmBeforeCall(bool enabled) {
+	SetBool(State().confirmBeforeCall, enabled);
+}
+
+void ResetAllSettings() {
+	EnsureLoaded();
+	auto &s = State();
+	s.ghostBlur = false;
+	s.stealthMode = false;
+	s.screenshotProtection = false;
+	s.ghostDontRead = false;
+	s.ghostDontSendTyping = false;
+	s.ghostStayOffline = false;
+	s.ghostHideStoryViews = false;
+	s.forwardWithoutAuthor = false;
+	s.forwardWithoutCaption = false;
+	s.confirmBeforeCall = false;
+	SaveConfig();
+	ScreenshotStream().fire_copy(false);
 	RepaintAllWindows();
 }
 

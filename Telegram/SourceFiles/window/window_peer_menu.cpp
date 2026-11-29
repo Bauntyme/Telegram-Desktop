@@ -3195,6 +3195,13 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 	const auto showForwardOptions = !hasOnlyForcedForwardedInfo
 		&& (!hasRichPage
 			|| HistoryView::Controls::CanHideForwardAuthor(session, itemsList));
+	if (draft.options == Data::ForwardOptions::PreserveInfo) {
+		if (AeroGram::Studio::ForwardWithoutCaption()) {
+			draft.options = Data::ForwardOptions::NoNamesAndCaptions;
+		} else if (AeroGram::Studio::ForwardWithoutAuthor()) {
+			draft.options = Data::ForwardOptions::NoSenderNames;
+		}
+	}
 	draft.options = HistoryView::Controls::NormalizeForwardOptions(
 		session,
 		itemsList,

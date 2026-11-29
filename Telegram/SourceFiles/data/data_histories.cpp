@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_histories.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
 #include "base/random.h"
@@ -263,6 +264,11 @@ void Histories::readInboxTill(
 		bool force) {
 	Expects(IsServerMsgId(tillId) || (!tillId && !force));
 
+	if (AeroGram::Studio::GhostDontReadMessages()) {
+		Core::App().notifications().clearIncomingFromHistory(history);
+		return;
+	}
+
 	DEBUG_LOG(("Reading: readInboxTill %1, force %2."
 		).arg(tillId.bare
 		).arg(Logs::b(force)));
@@ -354,7 +360,7 @@ void Histories::readInboxTill(
 void Histories::readInboxOnNewMessage(not_null<HistoryItem*> item) {
 	if (!item->isRegular()) {
 		readClientSideMessage(item);
-	} else {
+	} else if (!AeroGram::Studio::GhostDontReadMessages()) {
 		readShownTill(item, item->id, true);
 	}
 }

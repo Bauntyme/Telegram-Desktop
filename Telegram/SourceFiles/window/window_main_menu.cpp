@@ -687,6 +687,14 @@ void MainMenu::setupMenu() {
 			object_ptr<Ui::PlainShadow>(_menu),
 			{ 0, st::mainMenuSkip, 0, st::mainMenuSkip });
 
+		addAction(
+			rpl::single(u"AeroGram Settings"_q),
+			{ &st::menuIconStealth }
+		)->setClickedCallback([=] {
+			controller->window().hideSettingsAndLayer();
+			AeroGram::Studio::ShowStudioBox(controller);
+		});
+
 		AddMyChannelsBox(addAction(
 			tr::lng_create_group_title(),
 			{ &st::menuIconGroups }
@@ -769,13 +777,6 @@ void MainMenu::setupMenu() {
 			_controller->session().supportTemplates().reload();
 		});
 	}
-	addAction(
-		rpl::single(u"AeroGram Studio"_q),
-		{ &st::menuIconManage }
-	)->setClickedCallback([=] {
-		controller->window().hideSettingsAndLayer();
-		AeroGram::Studio::ShowStudioBox(controller);
-	});
 	addAction(
 		tr::lng_menu_settings(),
 		{ &st::menuIconSettings }
