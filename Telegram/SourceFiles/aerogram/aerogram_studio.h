@@ -87,6 +87,10 @@ void RecordEdit(
 void ShowDeletedBox(not_null<Window::SessionController*> controller);
 void ShowEditsBox(not_null<Window::SessionController*> controller);
 
+void SaveItemToSavedMessages(
+	not_null<Window::SessionController*> controller,
+	not_null<HistoryItem*> item);
+
 } // namespace Archive
 
 namespace Vault {

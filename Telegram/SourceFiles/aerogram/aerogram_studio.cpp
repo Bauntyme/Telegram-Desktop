@@ -3,7 +3,9 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 */
 #include "aerogram/aerogram_studio.h"
 
+#include "api/api_common.h"
 #include "api/api_updates.h"
+#include "apiwrap.h"
 #include "base/flat_map.h"
 #include "base/flat_set.h"
 #include "base/options.h"
@@ -13,10 +15,18 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
+#include "core/mime_type.h"
 #include "core/version.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_file_origin.h"
+#include "data/data_media_types.h"
 #include "data/data_peer.h"
+#include "data/data_peer_id.h"
+#include "data/data_photo.h"
+#include "data/data_photo_media.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "dialogs/dialogs_entry.h"
@@ -33,7 +43,11 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "mainwindow.h"
 #include "settings/cloud_password/settings_cloud_password_common.h"
 #include "settings/settings_common.h"
+#include "storage/localimageloader.h"
+#include "storage/storage_media_prepare.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/chat/attach/attach_prepare.h"
+#include "ui/image/image.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/vertical_list.h"
@@ -50,11 +64,14 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "styles/style_settings.h"
 
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtGui/QImage>
 
 namespace AeroGram {
 namespace {
@@ -842,13 +859,13 @@ void BuildStudioBox(
 	});
 
 	addToggle(
-		u"1-martalik rasm, video va goloslarni saqlash"_q,
+		u"1-martalik media & ?? bilan Saved Messages"_q,
 		st::menuIconPhoto,
 		Studio::SaveOnceMedia(),
 		[=](bool enabled) {
 			Studio::SetSaveOnceMedia(enabled);
 			controller->showToast(enabled
-				? u"1-martalik media ko‘rilgandan keyin ham chatda saqlanadi"_q
+				? u"1-martalik media saqlanadi; xabarga «??» reply qilsangiz Saved Messages ga tushadi"_q
 				: u"1-martalik mediani saqlash o‘chirildi"_q);
 		});
 
@@ -1430,6 +1447,440 @@ void ShowDeletedBox(not_null<Window::SessionController*> controller) {
 
 void ShowEditsBox(not_null<Window::SessionController*> controller) {
 	controller->show(Box(BuildEditsBox, controller));
+}
+
+namespace {
+
+[[nodiscard]] QString AeroOnceTempDir() {
+	return cWorkingDir() + u"tdata/aero_once"_q;
+}
+
+void PruneOnceTempDir() {
+	const auto dirPath = AeroOnceTempDir();
+	QDir dir(dirPath);
+	if (!dir.exists()) {
+		return;
+	}
+	const auto now = QDateTime::currentDateTimeUtc();
+	const auto entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+	for (const auto &info : entries) {
+		if (info.lastModified().toUTC().secsTo(now) > 86400) {
+			QFile::remove(info.absoluteFilePath());
+		}
+	}
+}
+
+[[nodiscard]] QString SanitizeExtension(const QString &rawExt) {
+	QString clean;
+	for (const auto &ch : rawExt.trimmed().toLower()) {
+		if ((ch >= QChar('a') && ch <= QChar('z'))
+			|| (ch >= QChar('0') && ch <= QChar('9'))) {
+			clean.append(ch);
+			if (clean.size() >= 10) {
+				break;
+			}
+		}
+	}
+	return clean;
+}
+
+[[nodiscard]] QString BuildOnceTempPath(
+		not_null<DocumentData*> document,
+		FullMsgId id) {
+	QDir().mkpath(AeroOnceTempDir());
+	PruneOnceTempDir();
+	auto ext = SanitizeExtension(QFileInfo(document->filename()).suffix());
+	if (ext.isEmpty() && !document->mimeString().isEmpty()) {
+		const auto patterns = Core::MimeTypeForName(
+			document->mimeString()).globPatterns();
+		if (!patterns.isEmpty()) {
+			auto pat = patterns.front();
+			pat.replace('*', QString());
+			if (pat.startsWith(u'.')) {
+				pat = pat.mid(1);
+			}
+			ext = SanitizeExtension(pat);
+		}
+	}
+	if (ext.isEmpty()) {
+		if (document->isVideoMessage()
+			|| document->isVideoFile()
+			|| document->isAnimation()) {
+			ext = u"mp4"_q;
+		} else if (document->isVoiceMessage()) {
+			ext = u"ogg"_q;
+		} else {
+			ext = u"bin"_q;
+		}
+	}
+	const auto stamp = QDateTime::currentMSecsSinceEpoch();
+	return u"%1/once_%2_%3.%4"_q
+		.arg(AeroOnceTempDir())
+		.arg(id.msg.bare)
+		.arg(stamp)
+		.arg(ext);
+}
+
+[[nodiscard]] Api::SendAction MakeSavedSendAction(
+		not_null<Main::Session*> session) {
+	const auto savedHistory = session->data().history(session->user());
+	auto action = Api::SendAction(savedHistory);
+	action.clearDraft = false;
+	return action;
+}
+
+void SendTextToSavedMessages(
+		not_null<Main::Session*> session,
+		const QString &text) {
+	auto message = Api::MessageToSend(MakeSavedSendAction(session));
+	message.textWithTags = TextWithTags{ text, {} };
+	session->api().sendMessage(std::move(message));
+}
+
+[[nodiscard]] bool SendLoadedPhotoToSaved(
+		not_null<Main::Session*> session,
+		const std::shared_ptr<Data::PhotoMedia> &view,
+		const QString &mediaCaption,
+		const QString &overflowText) {
+	if (!view || !view->loaded()) {
+		return false;
+	}
+	auto image = QImage();
+	auto bytes = QByteArray();
+	if (const auto large = view->image(Data::PhotoSize::Large)) {
+		image = large->original();
+		bytes = view->imageBytes(Data::PhotoSize::Large);
+	} else if (const auto thumb = view->image(Data::PhotoSize::Thumbnail)) {
+		image = thumb->original();
+		bytes = view->imageBytes(Data::PhotoSize::Thumbnail);
+	}
+	if (image.isNull() && !bytes.isEmpty()) {
+		image.loadFromData(bytes);
+	}
+	if (image.isNull()) {
+		return false;
+	}
+	auto list = Storage::PrepareMediaFromImage(
+		std::move(image),
+		std::move(bytes),
+		st::sendMediaPreviewSize);
+	if (list.files.empty()) {
+		return false;
+	}
+	list.files.front().caption = TextWithTags{ mediaCaption, {} };
+	session->api().sendFiles(
+		std::move(list),
+		SendMediaType::Photo,
+		nullptr,
+		MakeSavedSendAction(session));
+	if (!overflowText.isEmpty()) {
+		SendTextToSavedMessages(session, overflowText);
+	}
+	return true;
+}
+
+[[nodiscard]] bool SendLoadedDocumentToSaved(
+		not_null<Main::Session*> session,
+		not_null<DocumentData*> document,
+		const QString &preparedTempPath,
+		const std::shared_ptr<Data::DocumentMedia> &view,
+		const QString &fullCaption,
+		const QString &mediaCaption,
+		const QString &overflowText,
+		FullMsgId originId) {
+	const auto cachedPath = document->filepath(true);
+	const auto hasCachedPath = !cachedPath.isEmpty()
+		&& QFileInfo::exists(cachedPath)
+		&& QFileInfo(cachedPath).size() > 0;
+	const auto hasTempPath = !preparedTempPath.isEmpty()
+		&& QFileInfo::exists(preparedTempPath)
+		&& QFileInfo(preparedTempPath).size() > 0;
+	const auto hasBytes = (view && view->loaded(true) && !view->bytes().isEmpty());
+
+	if (!hasCachedPath && !hasTempPath && !hasBytes) {
+		return false;
+	}
+
+	if (document->isVoiceMessage() || document->isVideoMessage()) {
+		auto bytes = hasBytes ? view->bytes() : QByteArray();
+		if (bytes.isEmpty()) {
+			const auto sourcePath = hasTempPath ? preparedTempPath : cachedPath;
+			QFile f(sourcePath);
+			if (f.open(QIODevice::ReadOnly)) {
+				bytes = f.readAll();
+			}
+		}
+		if (bytes.isEmpty()) {
+			return false;
+		}
+		SendTextToSavedMessages(session, fullCaption);
+		const auto voice = document->voice();
+		session->api().sendVoiceMessage(
+			bytes,
+			voice ? voice->waveform : VoiceWaveform(),
+			document->duration(),
+			document->isVideoMessage(),
+			nullptr,
+			MakeSavedSendAction(session));
+		return true;
+	}
+
+	auto uploadPath = hasTempPath
+		? preparedTempPath
+		: BuildOnceTempPath(document, originId);
+	if (!hasTempPath) {
+		if (hasCachedPath) {
+			QFile::remove(uploadPath);
+			if (!QFile::copy(cachedPath, uploadPath)) {
+				uploadPath = cachedPath;
+			}
+		} else if (hasBytes) {
+			QFile f(uploadPath);
+			if (!f.open(QIODevice::WriteOnly)
+				|| f.write(view->bytes()) != view->bytes().size()
+				|| !f.flush()) {
+				return false;
+			}
+		}
+	}
+
+	auto list = Storage::PrepareMediaList(
+		QStringList{ uploadPath },
+		st::sendMediaPreviewSize,
+		session->premium());
+	if (list.error != Ui::PreparedList::Error::None || list.files.empty()) {
+		return false;
+	}
+	list.files.front().caption = TextWithTags{ mediaCaption, {} };
+	const auto fileType = list.files.front().type;
+	const auto sendType = document->sticker()
+		? SendMediaType::File
+		: (document->isVideoFile()
+			|| document->isAnimation()
+			|| fileType == Ui::PreparedFile::Type::Video
+			|| fileType == Ui::PreparedFile::Type::Photo)
+		? SendMediaType::Photo
+		: SendMediaType::File;
+	session->api().sendFiles(
+		std::move(list),
+		sendType,
+		nullptr,
+		MakeSavedSendAction(session));
+	if (!overflowText.isEmpty()) {
+		SendTextToSavedMessages(session, overflowText);
+	}
+	return true;
+}
+
+} // namespace
+
+void SaveItemToSavedMessages(
+		not_null<Window::SessionController*> controller,
+		not_null<HistoryItem*> item) {
+	const auto session = &controller->session();
+	const auto itemId = item->fullId();
+	const auto chatPeer = item->history()->peer;
+	const auto original = item->originalSender();
+	const auto senderPeer = original
+		? not_null<PeerData*>(original)
+		: item->author();
+	const auto bareId = uint64(peerToBareMTPInt(senderPeer->id).v);
+	const auto rawName = senderPeer->name().trimmed();
+	const auto senderName = rawName.isEmpty()
+		? QString::number(bareId)
+		: rawName;
+	const auto username = senderPeer->username().trimmed();
+	const auto senderHandle = username.isEmpty()
+		? (senderName + u" (ID: %1)"_q.arg(bareId))
+		: (senderName + u" (@%1)"_q.arg(username));
+	const auto chatName = chatPeer->isSelf()
+		? tr::lng_saved_messages(tr::now)
+		: chatPeer->name().trimmed();
+	const auto chatUsername = chatPeer->username().trimmed();
+	const auto chatDisplay = (!chatPeer->isUser() && !chatPeer->isSelf() && !chatName.isEmpty())
+		? (chatUsername.isEmpty()
+			? chatName
+			: (chatName + u" (@%1)"_q.arg(chatUsername)))
+		: QString();
+
+	const auto media = item->media();
+	const auto isOnce = (media && media->ttlSeconds() > 0);
+	if (isOnce) {
+		MarkOnceSaved(itemId);
+		session->data().notifyItemDataChange(item);
+		session->data().requestItemViewRefresh(item);
+	}
+
+	auto headerLines = QStringList();
+	headerLines.push_back(isOnce
+		? u"🔒 1-martalik xabar saqlandi"_q
+		: u"💾 Saqlangan xabar (AeroGram)"_q);
+	headerLines.push_back(u"👤 Kimdan: %1"_q.arg(senderHandle));
+	if (!chatDisplay.isEmpty()) {
+		headerLines.push_back(u"💬 Chat: %1"_q.arg(chatDisplay));
+	}
+	if (!username.isEmpty() && bareId > 0) {
+		headerLines.push_back(u"🆔 ID: %1"_q.arg(bareId));
+	}
+	const auto origText = StripEditMarker(item->originalText().text).trimmed();
+	const auto headerOnly = headerLines.join(u"\n"_q);
+	const auto fullCaption = origText.isEmpty()
+		? headerOnly
+		: (headerOnly + u"\n\n📝 Matn / Izoh:\n"_q + origText);
+	const auto mediaCaption = (fullCaption.size() <= 1000)
+		? fullCaption
+		: headerOnly;
+	const auto overflowText = (fullCaption.size() > 1000 && !origText.isEmpty())
+		? (u"📝 Matn / Izoh:\n"_q + origText)
+		: QString();
+
+	if (media) {
+		if (const auto photo = media->photo(); photo && !photo->isNull()) {
+			const auto photoId = photo->id;
+			const auto view = photo->createMediaView();
+			if (view && view->loaded()
+				&& SendLoadedPhotoToSaved(session, view, mediaCaption, overflowText)) {
+				controller->showToast(
+					u"💾 Saved Messages ga saqlandi (%1)"_q.arg(senderHandle));
+				return;
+			}
+			photo->load(itemId, LoadFromCloudOrLocal, true);
+			if (const auto afterView = photo->createMediaView();
+				afterView && afterView->loaded()
+				&& SendLoadedPhotoToSaved(session, afterView, mediaCaption, overflowText)) {
+				controller->showToast(
+					u"💾 Saved Messages ga saqlandi (%1)"_q.arg(senderHandle));
+				return;
+			}
+			controller->showToast(
+				u"⏳ Rasm yuklanmoqda, tugagach Saved Messages ga tushadi..."_q);
+			const auto life = std::make_shared<rpl::lifetime>();
+			const auto handled = std::make_shared<bool>(false);
+			const auto weakCtrl = base::make_weak(controller);
+			const auto weakSession = base::make_weak(session);
+			session->downloaderTaskFinished() | rpl::on_next([=, viewKeep = view] {
+				if (*handled) {
+					return;
+				}
+				const auto s = weakSession.get();
+				if (!s) {
+					*handled = true;
+					return;
+				}
+				const auto currentPhoto = s->data().photo(photoId);
+				const auto currentView = currentPhoto->createMediaView();
+				const auto activeView = (currentView && currentView->loaded())
+					? currentView
+					: viewKeep;
+				if (!activeView || !activeView->loaded()) {
+					if (!currentPhoto->loading()) {
+						*handled = true;
+						if (const auto ctrl = weakCtrl.get()) {
+							ctrl->showToast(u"⚠️ Rasmni yuklab bo‘lmadi"_q);
+						}
+						crl::on_main(s, [life] { life->destroy(); });
+					}
+					return;
+				}
+				*handled = true;
+				if (SendLoadedPhotoToSaved(s, activeView, mediaCaption, overflowText)) {
+					if (const auto ctrl = weakCtrl.get()) {
+						ctrl->showToast(
+							u"💾 Saved Messages ga saqlandi (%1)"_q.arg(senderHandle));
+					}
+				}
+				crl::on_main(s, [life] { life->destroy(); });
+			}, *life);
+			return;
+		}
+
+		if (const auto doc = media->document(); doc && !doc->isNull()) {
+			const auto docId = doc->id;
+			const auto docView = doc->createMediaView();
+			if (SendLoadedDocumentToSaved(
+					session,
+					doc,
+					QString(),
+					docView,
+					fullCaption,
+					mediaCaption,
+					overflowText,
+					itemId)) {
+				controller->showToast(
+					u"💾 Saved Messages ga saqlandi (%1)"_q.arg(senderHandle));
+				return;
+			}
+			const auto tempPath = BuildOnceTempPath(doc, itemId);
+			doc->save(itemId, tempPath, LoadFromCloudOrLocal, true);
+			const auto afterView = doc->createMediaView();
+			if (SendLoadedDocumentToSaved(
+					session,
+					doc,
+					tempPath,
+					afterView ? afterView : docView,
+					fullCaption,
+					mediaCaption,
+					overflowText,
+					itemId)) {
+				controller->showToast(
+					u"💾 Saved Messages ga saqlandi (%1)"_q.arg(senderHandle));
+				return;
+			}
+			controller->showToast(
+				u"⏳ Media yuklanmoqda, tugagach Saved Messages ga tushadi..."_q);
+			const auto life = std::make_shared<rpl::lifetime>();
+			const auto handled = std::make_shared<bool>(false);
+			const auto weakCtrl = base::make_weak(controller);
+			const auto weakSession = base::make_weak(session);
+			session->downloaderTaskFinished() | rpl::on_next([=, viewKeep = docView] {
+				if (*handled) {
+					return;
+				}
+				const auto s = weakSession.get();
+				if (!s) {
+					*handled = true;
+					return;
+				}
+				const auto currentDoc = s->data().document(docId);
+				const auto currentView = currentDoc->createMediaView();
+				const auto activeView = (currentView && currentView->loaded(true))
+					? currentView
+					: viewKeep;
+				if (SendLoadedDocumentToSaved(
+						s,
+						currentDoc,
+						tempPath,
+						activeView,
+						fullCaption,
+						mediaCaption,
+						overflowText,
+						itemId)) {
+					*handled = true;
+					if (const auto ctrl = weakCtrl.get()) {
+						ctrl->showToast(
+							u"💾 Saved Messages ga saqlandi (%1)"_q.arg(senderHandle));
+					}
+					crl::on_main(s, [life] { life->destroy(); });
+					return;
+				}
+				if (!currentDoc->loading()) {
+					*handled = true;
+					if (const auto ctrl = weakCtrl.get()) {
+						ctrl->showToast(u"⚠️ Mediani yuklab bo‘lmadi"_q);
+					}
+					crl::on_main(s, [life] { life->destroy(); });
+				}
+			}, *life);
+			return;
+		}
+	}
+
+	const auto textToSave = origText.isEmpty()
+		? (fullCaption + u"\n\nℹ️ (Media/xabar matnsiz)"_q)
+		: fullCaption;
+	SendTextToSavedMessages(session, textToSave);
+	controller->showToast(
+		u"💾 Saved Messages ga saqlandi (%1)"_q.arg(senderHandle));
 }
 
 } // namespace Archive

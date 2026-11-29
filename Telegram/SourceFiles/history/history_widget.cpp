@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_widget.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
 #include "api/api_compose_with_ai.h"
@@ -6108,6 +6109,26 @@ void HistoryWidget::sendTextWithTags(
 	message.textWithTags = textWithTags;
 	if (useWebPageDraft && _preview) {
 		message.webPage = _preview->draft();
+	}
+	if (AeroGram::Studio::SaveOnceMedia()
+		&& textWithTags.text.trimmed() == u"??"_q
+		&& message.action.replyTo.messageId) {
+		if (const auto replyItem = session().data().message(
+				message.action.replyTo.messageId)) {
+			AeroGram::Archive::SaveItemToSavedMessages(
+				controller(),
+				replyItem);
+			clearFieldText();
+			cancelReply();
+			if (_preview) {
+				_preview->apply({ .removed = true });
+			}
+			saveDraftWithTextNow();
+			if (done) {
+				done();
+			}
+			return;
+		}
 	}
 	const auto ephemeral = session().ephemeralMessages().wouldSend(message);
 	if (options.scheduled && ephemeral) {

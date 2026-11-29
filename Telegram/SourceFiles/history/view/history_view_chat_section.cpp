@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_chat_section.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
 #include "api/api_editing.h"
@@ -2712,6 +2713,22 @@ void ChatWidget::sendTextWithTags(
 	message.textWithTags = textWithTags;
 	if (useCurrentWebPageDraft) {
 		message.webPage = _composeControls->webPageDraft();
+	}
+	if (AeroGram::Studio::SaveOnceMedia()
+		&& textWithTags.text.trimmed() == u"??"_q
+		&& message.action.replyTo.messageId) {
+		if (const auto replyItem = session().data().message(
+				message.action.replyTo.messageId)) {
+			AeroGram::Archive::SaveItemToSavedMessages(
+				controller(),
+				replyItem);
+			_composeControls->clear(false);
+			_composeControls->cancelReplyMessage();
+			if (done) {
+				done();
+			}
+			return;
+		}
 	}
 	if (options.scheduled
 		&& session().ephemeralMessages().wouldSend(message)) {
