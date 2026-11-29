@@ -616,6 +616,9 @@ void MainWindow::handleStateChanged(Qt::WindowState state) {
 	updateControlsGeometry();
 	if (state == Qt::WindowMinimized) {
 		controller().updateIsActiveBlur();
+		if (AeroGram::Studio::LowMemoryMode()) {
+			AeroGram::Studio::TrimMemoryNow(true);
+		}
 	} else {
 		controller().updateIsActiveFocus();
 	}

@@ -63,6 +63,8 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <tgcalls/Instance.h>
+
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -72,6 +74,11 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtGui/QImage>
+#include <QtGui/QPixmapCache>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif // Q_OS_WIN
 
 namespace AeroGram {
 namespace {
@@ -125,6 +132,8 @@ struct StudioState {
 	bool forwardWithoutCaption = false;
 	bool confirmBeforeCall = false;
 	bool showSecondsInTime = false;
+	bool hdCallQuality = true;
+	bool lowMemoryMode = false;
 	QString pinHash;
 	base::flat_set<uint64> hiddenPeers;
 };
@@ -204,6 +213,8 @@ void EnsureLoaded() {
 	s.forwardWithoutCaption = obj.value(u"forwardWithoutCaption"_q).toBool(false);
 	s.confirmBeforeCall = obj.value(u"confirmBeforeCall"_q).toBool(false);
 	s.showSecondsInTime = obj.value(u"showSecondsInTime"_q).toBool(false);
+	s.hdCallQuality = obj.value(u"hdCallQuality"_q).toBool(true);
+	s.lowMemoryMode = obj.value(u"lowMemoryMode"_q).toBool(false);
 	s.pinHash = obj.value(u"pinHash"_q).toString();
 	const auto arr = obj.value(u"hiddenPeers"_q).toArray();
 	for (const auto &v : arr) {
@@ -242,6 +253,8 @@ void SaveConfig() {
 	obj.insert(u"forwardWithoutCaption"_q, s.forwardWithoutCaption);
 	obj.insert(u"confirmBeforeCall"_q, s.confirmBeforeCall);
 	obj.insert(u"showSecondsInTime"_q, s.showSecondsInTime);
+	obj.insert(u"hdCallQuality"_q, s.hdCallQuality);
+	obj.insert(u"lowMemoryMode"_q, s.lowMemoryMode);
 	obj.insert(u"pinHash"_q, s.pinHash);
 	obj.insert(u"hiddenPeers"_q, arr);
 	QFile f(ConfigPath());
@@ -1017,6 +1030,17 @@ void BuildStudioBox(
 		});
 
 	addToggle(
+		u"HD 1080p ekran ulashish va tiniq ovoz (sekin netda ham)"_q,
+		st::menuIconNetwork,
+		Studio::HdCallQuality(),
+		[=](bool enabled) {
+			Studio::SetHdCallQuality(enabled);
+			controller->showToast(enabled
+				? u"HD 1080p/1440p ekran ulashish va anti-chop ovoz yoqildi"_q
+				: u"Standart qo‘ng‘iroq sifati yoqildi"_q);
+		});
+
+	addToggle(
 		u"Vaqtni soniyalar bilan ko‘rsatish (14:25:09)"_q,
 		st::menuIconTimer,
 		Studio::ShowSecondsInTime(),
@@ -1085,6 +1109,27 @@ void BuildStudioBox(
 			base::options::lookup<bool>(HistoryView::kOptionUnlimitedMessageWidth).set(enabled);
 			Core::App().saveSettingsDelayed();
 		});
+
+	addToggle(
+		u"Kam RAM rejimi (noutbuklar uchun xotirani tejash)"_q,
+		st::menuIconManage,
+		Studio::LowMemoryMode(),
+		[=](bool enabled) {
+			Studio::SetLowMemoryMode(enabled);
+			controller->showToast(enabled
+				? u"Kam RAM rejimi yoqildi — fon va kesh avtomatik tozalanadi"_q
+				: u"Standart xotira rejimi yoqildi"_q);
+		});
+
+	Settings::AddButtonWithIcon(
+		content,
+		rpl::single(u"Xotirani hozir tozalash (RAM Trim)"_q),
+		st::settingsButton,
+		{ &st::menuIconRestore }
+	)->setClickedCallback([=] {
+		Studio::TrimMemoryNow(true);
+		controller->showToast(u"Tezkor xotira (RAM) tozalandi"_q);
+	});
 
 	Settings::AddButtonWithLabel(
 		content,
@@ -1311,6 +1356,53 @@ void SetShowSecondsInTime(bool enabled) {
 	SetBool(State().showSecondsInTime, enabled, RepaintAllWindows);
 }
 
+bool HdCallQuality() {
+	EnsureLoaded();
+	return State().hdCallQuality;
+}
+
+void SetHdCallQuality(bool enabled) {
+	SetBool(State().hdCallQuality, enabled, [=] {
+		tgcalls::SetAeroHdCallBoost(enabled);
+	});
+}
+
+bool LowMemoryMode() {
+	EnsureLoaded();
+	return State().lowMemoryMode;
+}
+
+void SetLowMemoryMode(bool enabled) {
+	SetBool(State().lowMemoryMode, enabled, [=] {
+		QPixmapCache::setCacheLimit(enabled ? 4096 : 12288);
+		if (enabled) {
+			TrimMemoryNow(true);
+		}
+	});
+}
+
+void ApplyStartupOptimizations() {
+	EnsureLoaded();
+	tgcalls::SetAeroHdCallBoost(State().hdCallQuality);
+	QPixmapCache::setCacheLimit(State().lowMemoryMode ? 4096 : 12288);
+	if (State().lowMemoryMode) {
+		TrimMemoryNow(false);
+	}
+}
+
+void TrimMemoryNow([[maybe_unused]] bool aggressive) {
+	QPixmapCache::clear();
+#ifdef Q_OS_WIN
+	::HeapCompact(::GetProcessHeap(), 0);
+	if (aggressive || LowMemoryMode()) {
+		::SetProcessWorkingSetSize(
+			::GetCurrentProcess(),
+			static_cast<SIZE_T>(-1),
+			static_cast<SIZE_T>(-1));
+	}
+#endif // Q_OS_WIN
+}
+
 void ResetAllSettings() {
 	EnsureLoaded();
 	auto &s = State();
@@ -1328,7 +1420,11 @@ void ResetAllSettings() {
 	s.forwardWithoutCaption = false;
 	s.confirmBeforeCall = false;
 	s.showSecondsInTime = false;
+	s.hdCallQuality = true;
+	s.lowMemoryMode = false;
 	SaveConfig();
+	tgcalls::SetAeroHdCallBoost(true);
+	QPixmapCache::setCacheLimit(12288);
 	ScreenshotStream().fire_copy(false);
 	RepaintAllWindows();
 }

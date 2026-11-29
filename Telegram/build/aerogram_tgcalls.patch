@@ -1,0 +1,520 @@
+diff --git a/tgcalls/Instance.cpp b/tgcalls/Instance.cpp
+index 8b09771..49676ce 100644
+--- a/tgcalls/Instance.cpp
++++ b/tgcalls/Instance.cpp
+@@ -1,6 +1,7 @@
+ #include "Instance.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <stdarg.h>
+ 
+ namespace tgcalls {
+@@ -63,4 +64,18 @@ void SetLoggingFunction(std::function<void(std::string const &)> loggingFunction
+ 	globalLoggingFunction = loggingFunction;
+ }
+ 
++namespace {
++
++std::atomic<bool> gAeroHdCallBoost{ true };
++
++} // namespace
++
++void SetAeroHdCallBoost(bool enabled) {
++	gAeroHdCallBoost.store(enabled, std::memory_order_relaxed);
++}
++
++bool AeroHdCallBoostEnabled() {
++	return gAeroHdCallBoost.load(std::memory_order_relaxed);
++}
++
+ } // namespace tgcalls
+diff --git a/tgcalls/Instance.h b/tgcalls/Instance.h
+index 1ade11d..2c5fbac 100644
+--- a/tgcalls/Instance.h
++++ b/tgcalls/Instance.h
+@@ -288,6 +288,9 @@ bool Meta::RegisterOne() {
+ 
+ void SetLoggingFunction(std::function<void(std::string const &)> loggingFunction);
+ 
++void SetAeroHdCallBoost(bool enabled);
++bool AeroHdCallBoostEnabled();
++
+ } // namespace tgcalls
+ 
+ #endif
+diff --git a/tgcalls/MediaManager.cpp b/tgcalls/MediaManager.cpp
+index 9ee2939..a5bd422 100644
+--- a/tgcalls/MediaManager.cpp
++++ b/tgcalls/MediaManager.cpp
+@@ -377,16 +377,20 @@ _enableHighBitrateVideo(enableHighBitrateVideo) {
+         const char *opusSdpName = "opus";
+         const uint8_t opusSdpChannels = 2;
+ 
+-        const uint8_t opusMinBitrateKbps = 6;
+-        const uint8_t opusMaxBitrateKbps = 32;
+-        const uint8_t opusStartBitrateKbps = 8;
+-        const uint8_t opusPTimeMs = 120;
++        const uint8_t opusMinBitrateKbps = AeroHdCallBoostEnabled() ? 12 : 6;
++        const uint8_t opusMaxBitrateKbps = AeroHdCallBoostEnabled() ? 48 : 32;
++        const uint8_t opusStartBitrateKbps = AeroHdCallBoostEnabled() ? 24 : 8;
++        const uint8_t opusPTimeMs = AeroHdCallBoostEnabled() ? 20 : 120;
+         cricket::AudioCodec opusCodec = cricket::CreateAudioCodec(opusSdpPayload, opusSdpName, opusClockrate, opusSdpChannels);
+         opusCodec.AddFeedbackParam(cricket::FeedbackParam(cricket::kRtcpFbParamTransportCc));
+         opusCodec.SetParam(cricket::kCodecParamMinBitrate, opusMinBitrateKbps);
+         opusCodec.SetParam(cricket::kCodecParamStartBitrate, opusStartBitrateKbps);
+         opusCodec.SetParam(cricket::kCodecParamMaxBitrate, opusMaxBitrateKbps);
+         opusCodec.SetParam(cricket::kCodecParamUseInbandFec, 1);
++        if (AeroHdCallBoostEnabled()) {
++            opusCodec.SetParam(cricket::kCodecParamMinPTime, 10);
++            opusCodec.SetParam(cricket::kCodecParamMaxPlaybackRate, 48000);
++        }
+         opusCodec.SetParam(cricket::kCodecParamPTime, opusPTimeMs);
+ 
+         cricket::AudioSenderParameter audioSendPrameters;
+@@ -854,12 +858,17 @@ void MediaManager::checkIsSendingVideoChanged(bool wasSending) {
+ }
+ 
+ int MediaManager::getMaxVideoBitrate() const {
++    if (AeroHdCallBoostEnabled() && !_isDataSavingActive) {
++        return _isScreenCapture ? 4500000 : 2500000;
++    }
+     return (_enableHighBitrateVideo && _isLowCostNetwork) ? 2000000 : 800000;
+ }
+ 
+ int MediaManager::getMaxAudioBitrate() const {
+     if (_isDataSavingActive) {
+         return 16000;
++    } else if (AeroHdCallBoostEnabled()) {
++        return 48000;
+     } else {
+         return 32000;
+     }
+@@ -869,7 +878,7 @@ void MediaManager::adjustBitratePreferences(bool resetStartBitrate) {
+     if (computeIsSendingVideo()) {
+         webrtc::BitrateConstraints preferences;
+         if (_isScreenCapture) {
+-            preferences.min_bitrate_bps = 700000;
++            preferences.min_bitrate_bps = AeroHdCallBoostEnabled() ? 150000 : 700000;
+             if (resetStartBitrate) {
+                 preferences.start_bitrate_bps = 700000;
+             }
+diff --git a/tgcalls/desktop_capturer/DesktopCaptureSourceHelper.cpp b/tgcalls/desktop_capturer/DesktopCaptureSourceHelper.cpp
+index 8f32965..32a904a 100644
+--- a/tgcalls/desktop_capturer/DesktopCaptureSourceHelper.cpp
++++ b/tgcalls/desktop_capturer/DesktopCaptureSourceHelper.cpp
+@@ -8,8 +8,11 @@
+ 
+ #include "tgcalls/desktop_capturer/DesktopCaptureSourceHelper.h"
+ 
++#include <algorithm>
+ #include <iostream>
+ #include <memory>
++
++#include "tgcalls/Instance.h"
+ #include <algorithm>
+ #include <chrono>
+ #include <iostream>
+@@ -155,71 +158,85 @@ void SourceFrameCallbackImpl::OnCaptureResult(
+     }
+ 
+     const auto frameSize = frame->size();
+-    auto fittedSize = (frameSize.width() >= size_.width * 2
+-        || frameSize.height() >= size_.height * 2)
+-        ? DesktopSize{ frameSize.width() / 2, frameSize.height() / 2 }
+-        : DesktopSize{ frameSize.width(), frameSize.height() };
++    auto fittedSize = DesktopSize{ frameSize.width(), frameSize.height() };
++    if (AeroHdCallBoostEnabled()) {
++        if (frameSize.width() > 2560 || frameSize.height() > 1600) {
++            const auto scale = std::min(
++                2560.0 / double(frameSize.width()),
++                1600.0 / double(frameSize.height()));
++            fittedSize.width = std::max(16, int(frameSize.width() * scale));
++            fittedSize.height = std::max(16, int(frameSize.height() * scale));
++        }
++    } else if (frameSize.width() >= size_.width * 2
++        || frameSize.height() >= size_.height * 2) {
++        fittedSize = DesktopSize{ frameSize.width() / 2, frameSize.height() / 2 };
++    }
+ 
+     fittedSize.width -= (fittedSize.width % 4);
+     fittedSize.height -= (fittedSize.height % 4);
++    if (fittedSize.width <= 0 || fittedSize.height <= 0) {
++        return;
++    }
+ 
+-    const auto outputSize = webrtc::DesktopSize{
+-        fittedSize.width,
+-        fittedSize.height
+-    };
+-
+-    webrtc::BasicDesktopFrame outputFrame{ outputSize };
+-
+-	const auto outputRect = webrtc::DesktopRect::MakeSize(outputSize);
+-
+-	const auto outputRectData = outputFrame.data() +
+-        outputFrame.stride() * outputRect.top() +
+-		webrtc::DesktopFrame::kBytesPerPixel * outputRect.left();
+-
+-
+-	libyuv::ARGBScale(
+-		frame->data(),
+-		frame->stride(),
+-		frame->size().width(),
+-		frame->size().height(),
+-        outputRectData,
+-        outputFrame.stride(),
+-        outputSize.width(),
+-        outputSize.height(),
+-		libyuv::kFilterBilinear);
+-
+-	int width = outputFrame.size().width();
+-	int height = outputFrame.size().height();
+-	int stride_y = width;
+-	int stride_uv = (width + 1) / 2;
++    const int width = fittedSize.width;
++    const int height = fittedSize.height;
++    const int stride_y = width;
++    const int stride_uv = (width + 1) / 2;
+ 
+-	if (!i420_buffer_
++    if (!i420_buffer_
+         || i420_buffer_->width() != width
+         || i420_buffer_->height() != height) {
+-		i420_buffer_ = webrtc::I420Buffer::Create(
++        i420_buffer_ = webrtc::I420Buffer::Create(
+             width,
+             height,
+             stride_y,
+             stride_uv,
+             stride_uv);
+-	}
++    }
++
++    int i420Result = 0;
++    if (width == frameSize.width() && height == frameSize.height()) {
++        i420Result = libyuv::ARGBToI420(
++            frame->data(),
++            frame->stride(),
++            i420_buffer_->MutableDataY(), i420_buffer_->StrideY(),
++            i420_buffer_->MutableDataU(), i420_buffer_->StrideU(),
++            i420_buffer_->MutableDataV(), i420_buffer_->StrideV(),
++            width,
++            height);
++    } else {
++        const auto outputSize = webrtc::DesktopSize{ width, height };
++        webrtc::BasicDesktopFrame outputFrame{ outputSize };
++        const auto outputRect = webrtc::DesktopRect::MakeSize(outputSize);
++        const auto outputRectData = outputFrame.data()
++            + outputFrame.stride() * outputRect.top()
++            + webrtc::DesktopFrame::kBytesPerPixel * outputRect.left();
++
++        libyuv::ARGBScale(
++            frame->data(),
++            frame->stride(),
++            frame->size().width(),
++            frame->size().height(),
++            outputRectData,
++            outputFrame.stride(),
++            outputSize.width(),
++            outputSize.height(),
++            AeroHdCallBoostEnabled() ? libyuv::kFilterBox : libyuv::kFilterBilinear);
++
++        i420Result = libyuv::ARGBToI420(
++            outputFrame.data(),
++            outputFrame.stride(),
++            i420_buffer_->MutableDataY(), i420_buffer_->StrideY(),
++            i420_buffer_->MutableDataU(), i420_buffer_->StrideU(),
++            i420_buffer_->MutableDataV(), i420_buffer_->StrideV(),
++            width,
++            height);
++    }
+ 
+-	int i420Result = libyuv::ConvertToI420(
+-        outputFrame.data(),
+-		width * height,
+-		i420_buffer_->MutableDataY(), i420_buffer_->StrideY(),
+-		i420_buffer_->MutableDataU(), i420_buffer_->StrideU(),
+-		i420_buffer_->MutableDataV(), i420_buffer_->StrideV(),
+-		0, 0,
+-		width, height,
+-		width, height,
+-		libyuv::kRotate0,
+-		libyuv::FOURCC_ARGB);
+-
+-
+-	assert(i420Result == 0);
+-	(void)i420Result;
+-	webrtc::VideoFrame nativeVideoFrame = webrtc::VideoFrame(
++    if (i420Result != 0) {
++        return;
++    }
++    webrtc::VideoFrame nativeVideoFrame = webrtc::VideoFrame(
+ 		i420_buffer_,
+ 		webrtc::kVideoRotation_0,
+         webrtc::Clock::GetRealTimeClock()->CurrentTime().us());
+diff --git a/tgcalls/group/GroupInstanceCustomImpl.cpp b/tgcalls/group/GroupInstanceCustomImpl.cpp
+index c8b7e8a..3fb1994 100644
+--- a/tgcalls/group/GroupInstanceCustomImpl.cpp
++++ b/tgcalls/group/GroupInstanceCustomImpl.cpp
+@@ -1573,7 +1573,7 @@ public:
+                 _audioChannel->SetRtpTransport(rtpTransport);
+             });
+ 
+-            const uint8_t opusPTimeMs = 120;
++            const uint8_t opusPTimeMs = AeroHdCallBoostEnabled() ? 20 : 120;
+ 
+             cricket::AudioCodec opusCodec = cricket::CreateAudioCodec(111, "opus", 48000, 2);
+             opusCodec.SetParam(cricket::kCodecParamUseInbandFec, 1);
+@@ -2560,38 +2560,52 @@ public:
+ 
+         if (_videoContentType == VideoContentType::Screencast) {
+             _threads->getWorkerThread()->BlockingCall([this]() {
++                const auto hd = AeroHdCallBoostEnabled();
+                 webrtc::RtpParameters rtpParameters = _outgoingVideoChannel->send_channel()->GetRtpSendParameters(_outgoingVideoSsrcs.simulcastLayers[0].ssrc);
+                 if (rtpParameters.encodings.size() == 3) {
+                     for (int i = 0; i < (int)rtpParameters.encodings.size(); i++) {
+                         if (i == 0) {
+                             rtpParameters.encodings[i].min_bitrate_bps = 50000;
+-                            rtpParameters.encodings[i].max_bitrate_bps = 100000;
++                            rtpParameters.encodings[i].max_bitrate_bps = hd ? 180000 : 100000;
+                             rtpParameters.encodings[i].scale_resolution_down_by = 4.0;
+                             rtpParameters.encodings[i].active = _outgoingVideoConstraint >= 180;
+                         } else if (i == 1) {
+                             rtpParameters.encodings[i].min_bitrate_bps = 150000;
+-                            rtpParameters.encodings[i].max_bitrate_bps = 200000;
++                            rtpParameters.encodings[i].max_bitrate_bps = hd ? 500000 : 200000;
+                             rtpParameters.encodings[i].scale_resolution_down_by = 2.0;
+                             rtpParameters.encodings[i].active = _outgoingVideoConstraint >= 360;
+                         } else if (i == 2) {
+                             rtpParameters.encodings[i].min_bitrate_bps = 300000;
+-                            rtpParameters.encodings[i].max_bitrate_bps = 800000 + 100000;
++                            rtpParameters.encodings[i].max_bitrate_bps = hd ? 3500000 : (800000 + 100000);
+                             rtpParameters.encodings[i].active = _outgoingVideoConstraint >= 720;
+                         }
++                        if (hd) {
++                            rtpParameters.encodings[i].network_priority = webrtc::Priority::kLow;
++                        }
+                     }
+                 } else if (rtpParameters.encodings.size() == 2) {
+                     for (int i = 0; i < (int)rtpParameters.encodings.size(); i++) {
+                         if (i == 0) {
+                             rtpParameters.encodings[i].min_bitrate_bps = 50000;
+-                            rtpParameters.encodings[i].max_bitrate_bps = 100000;
++                            rtpParameters.encodings[i].max_bitrate_bps = hd ? 250000 : 100000;
+                             rtpParameters.encodings[i].scale_resolution_down_by = 2.0;
+                         } else if (i == 1) {
+                             rtpParameters.encodings[i].min_bitrate_bps = 200000;
+-                            rtpParameters.encodings[i].max_bitrate_bps = 900000 + 100000;
++                            rtpParameters.encodings[i].max_bitrate_bps = hd ? 3500000 : (900000 + 100000);
++                        }
++                        if (hd) {
++                            rtpParameters.encodings[i].network_priority = webrtc::Priority::kLow;
+                         }
+                     }
+                 } else {
+-                    rtpParameters.encodings[0].max_bitrate_bps = (800000 + 100000) * 2;
++                    rtpParameters.encodings[0].max_bitrate_bps = hd ? 4500000 : ((800000 + 100000) * 2);
++                    if (hd) {
++                        rtpParameters.encodings[0].min_bitrate_bps = 150000;
++                        rtpParameters.encodings[0].network_priority = webrtc::Priority::kLow;
++                    }
++                }
++                if (hd) {
++                    rtpParameters.degradation_preference = webrtc::DegradationPreference::MAINTAIN_RESOLUTION;
+                 }
+ 
+                 _outgoingVideoChannel->send_channel()->SetRtpSendParameters(_outgoingVideoSsrcs.simulcastLayers[0].ssrc, rtpParameters);
+@@ -2716,7 +2730,7 @@ public:
+         const uint8_t opusMinBitrateKbps = _outgoingAudioBitrateKbit;
+         const uint8_t opusMaxBitrateKbps = _outgoingAudioBitrateKbit;
+         const uint8_t opusStartBitrateKbps = _outgoingAudioBitrateKbit;
+-        const uint8_t opusPTimeMs = 120;
++        const uint8_t opusPTimeMs = AeroHdCallBoostEnabled() ? 20 : 120;
+ 
+         cricket::AudioCodec opusCodec = cricket::CreateAudioCodec(111, "opus", 48000, 2);
+         opusCodec.AddFeedbackParam(cricket::FeedbackParam(cricket::kRtcpFbParamTransportCc));
+@@ -3185,9 +3199,13 @@ public:
+                 preferences.start_bitrate_bps = std::max(preferences.min_bitrate_bps, 400 * 1000);
+             }
+             if (_videoContentType == VideoContentType::Screencast) {
+-                preferences.max_bitrate_bps = std::max(preferences.min_bitrate_bps, (1020 + 32) * 1000);
++                preferences.max_bitrate_bps = std::max(
++                    preferences.min_bitrate_bps,
++                    AeroHdCallBoostEnabled() ? (4500 * 1000) : ((1020 + 32) * 1000));
+             } else {
+-                preferences.max_bitrate_bps = std::max(preferences.min_bitrate_bps, (1020 + 32) * 1000);
++                preferences.max_bitrate_bps = std::max(
++                    preferences.min_bitrate_bps,
++                    AeroHdCallBoostEnabled() ? (2500 * 1000) : ((1020 + 32) * 1000));
+             }
+         } else {
+             preferences.min_bitrate_bps = 32000;
+diff --git a/tgcalls/platform/tdesktop/VideoCapturerInterfaceImpl.cpp b/tgcalls/platform/tdesktop/VideoCapturerInterfaceImpl.cpp
+index be86854..bf05673 100644
+--- a/tgcalls/platform/tdesktop/VideoCapturerInterfaceImpl.cpp
++++ b/tgcalls/platform/tdesktop/VideoCapturerInterfaceImpl.cpp
+@@ -1,5 +1,6 @@
+ #include "tgcalls/platform/tdesktop/VideoCapturerInterfaceImpl.h"
+ 
++#include "tgcalls/Instance.h"
+ #include "tgcalls/platform/tdesktop/VideoCapturerTrackSource.h"
+ #include "tgcalls/platform/tdesktop/VideoCameraCapturer.h"
+ 
+@@ -45,9 +46,10 @@ VideoCapturerInterfaceImpl::VideoCapturerInterfaceImpl(
+ 	else
+ #else
+ 	if (const auto source = DesktopCaptureSourceForKey(deviceId)) {
++		const auto hd = AeroHdCallBoostEnabled();
+ 		const auto data = DesktopCaptureSourceData{
+-			/*.aspectSize = */{ 1280, 720 },
+-			/*.fps = */24.,
++			/*.aspectSize = */hd ? DesktopSize{ 1920, 1080 } : DesktopSize{ 1280, 720 },
++			/*.fps = */hd ? 30. : 24.,
+ 			/*.captureMouse = */true,
+ 		};
+ 		_desktopCapturer = std::make_unique<DesktopCaptureSourceHelper>(
+@@ -55,7 +57,9 @@ VideoCapturerInterfaceImpl::VideoCapturerInterfaceImpl(
+ 			data);
+ 		_desktopCapturer->setOutput(_sink);
+ 		_desktopCapturer->start();
+-		outResolution = { 1280, 960 };
++		outResolution = hd
++			? std::pair<int, int>{ 1920, 1080 }
++			: std::pair<int, int>{ 1280, 960 };
+ 	} else if (!ShouldBeDesktopCapture(deviceId))
+ #endif // TGCALLS_UWP_DESKTOP
+ 	{
+diff --git a/tgcalls/v2/InstanceV2Impl.cpp b/tgcalls/v2/InstanceV2Impl.cpp
+index f34c475..982a8ba 100644
+--- a/tgcalls/v2/InstanceV2Impl.cpp
++++ b/tgcalls/v2/InstanceV2Impl.cpp
+@@ -160,7 +160,14 @@ public:
+                 cricket::AudioCodec codec = cricket::CreateAudioCodec(payloadType.id, payloadType.name, payloadType.clockrate, payloadType.channels);
+ 
+                 codec.SetParam(cricket::kCodecParamUseInbandFec, 1);
+-                codec.SetParam(cricket::kCodecParamPTime, 60);
++                if (AeroHdCallBoostEnabled()) {
++                    codec.SetParam(cricket::kCodecParamPTime, 20);
++                    codec.SetParam(cricket::kCodecParamMinPTime, 10);
++                    codec.SetParam(cricket::kCodecParamMaxAverageBitrate, 48000);
++                    codec.SetParam(cricket::kCodecParamMaxPlaybackRate, 48000);
++                } else {
++                    codec.SetParam(cricket::kCodecParamPTime, 60);
++                }
+ 
+                 for (const auto &feedbackType : payloadType.feedbackTypes) {
+                     codec.AddFeedbackParam(cricket::FeedbackParam(feedbackType.type, feedbackType.subtype));
+@@ -237,6 +244,10 @@ public:
+             }
+ 
+             updatedParameters.encodings[0].max_bitrate_bps = bitrate;
++            if (AeroHdCallBoostEnabled()) {
++                updatedParameters.encodings[0].network_priority = webrtc::Priority::kHigh;
++                updatedParameters.encodings[0].bitrate_priority = 4.0;
++            }
+ 
+             if (initialParameters != updatedParameters) {
+                 _outgoingAudioChannel->send_channel()->SetRtpSendParameters(_ssrc, updatedParameters);
+@@ -451,7 +462,8 @@ public:
+     _mainSsrc(mediaContent.ssrc),
+     _call(call),
+     _channelManager(channelManager),
+-    _rotationUpdated(rotationUpdated) {
++    _rotationUpdated(rotationUpdated),
++    _isScreencast(isScreencast) {
+         cricket::VideoOptions videoOptions;
+         videoOptions.is_screencast = isScreencast;
+ 
+@@ -646,6 +658,10 @@ public:
+         return _mainSsrc;
+     }
+ 
++    bool isScreencast() const {
++        return _isScreencast;
++    }
++
+     void setMaxBitrate(int bitrate) {
+         _threads->getWorkerThread()->BlockingCall([&]() {
+             webrtc::RtpParameters initialParameters = _outgoingVideoChannel->send_channel()->GetRtpSendParameters(_mainSsrc);
+@@ -656,6 +672,17 @@ public:
+             }
+ 
+             updatedParameters.encodings[0].max_bitrate_bps = bitrate;
++            if (AeroHdCallBoostEnabled()) {
++                updatedParameters.encodings[0].min_bitrate_bps = _isScreencast ? (150 * 1000) : (64 * 1000);
++                updatedParameters.encodings[0].network_priority = _isScreencast
++                    ? webrtc::Priority::kLow
++                    : webrtc::Priority::kMedium;
++                updatedParameters.encodings[0].bitrate_priority = 1.0;
++                if (_isScreencast) {
++                    updatedParameters.degradation_preference = webrtc::DegradationPreference::MAINTAIN_RESOLUTION;
++                    updatedParameters.encodings[0].max_framerate = 30;
++                }
++            }
+ 
+             if (initialParameters != updatedParameters) {
+                 _outgoingVideoChannel->send_channel()->SetRtpSendParameters(_mainSsrc, updatedParameters);
+@@ -689,6 +716,7 @@ private:
+ 
+     std::shared_ptr<VideoCaptureInterface> _videoCapture;
+     signaling::MediaStateMessage::VideoRotation _videoRotation = signaling::MediaStateMessage::VideoRotation::Rotation0;
++    bool _isScreencast = false;
+ };
+ 
+ class VideoSinkImpl : public rtc::VideoSinkInterface<webrtc::VideoFrame> {
+@@ -2143,11 +2171,18 @@ public:
+     }
+ 
+     void adjustBitratePreferences(bool resetStartBitrate) {
++        const auto hd = AeroHdCallBoostEnabled();
+         if (_outgoingAudioChannel) {
+-            _outgoingAudioChannel->setMaxBitrate(32 * 1024);
++            _outgoingAudioChannel->setMaxBitrate(hd ? (48 * 1024) : (32 * 1024));
+         }
+         if (_outgoingVideoChannel) {
+-            _outgoingVideoChannel->setMaxBitrate(1000 * 1024);
++            _outgoingVideoChannel->setMaxBitrate(
++                hd
++                    ? (_outgoingVideoChannel->isScreencast() ? (4500 * 1024) : (2500 * 1024))
++                    : (1000 * 1024));
++        }
++        if (_outgoingScreencastChannel) {
++            _outgoingScreencastChannel->setMaxBitrate(hd ? (4500 * 1024) : (1000 * 1024));
+         }
+     }
+ 
+diff --git a/tgcalls/v2/InstanceV2ReferenceImpl.cpp b/tgcalls/v2/InstanceV2ReferenceImpl.cpp
+index dbaf093..b54435f 100644
+--- a/tgcalls/v2/InstanceV2ReferenceImpl.cpp
++++ b/tgcalls/v2/InstanceV2ReferenceImpl.cpp
+@@ -831,7 +831,13 @@ public:
+                 if (parameters.encodings.empty()) {
+                     parameters.encodings.push_back(webrtc::RtpEncodingParameters());
+                 }
+-                parameters.encodings[0].max_bitrate_bps = 32 * 1024;
++                parameters.encodings[0].max_bitrate_bps = AeroHdCallBoostEnabled()
++                    ? (48 * 1024)
++                    : (32 * 1024);
++                if (AeroHdCallBoostEnabled()) {
++                    parameters.encodings[0].network_priority = webrtc::Priority::kHigh;
++                    parameters.encodings[0].bitrate_priority = 4.0;
++                }
+                 _outgoingAudioTransceiver->sender()->SetParameters(parameters);
+ 
+                 _outgoingAudioTrack->set_enabled(true);
+@@ -1597,7 +1603,13 @@ public:
+                         if (parameters.encodings.empty()) {
+                             parameters.encodings.push_back(webrtc::RtpEncodingParameters());
+                         }
+-                        parameters.encodings[0].max_bitrate_bps = 1200 * 1024;
++                        parameters.encodings[0].max_bitrate_bps = AeroHdCallBoostEnabled()
++                            ? (2500 * 1024)
++                            : (1200 * 1024);
++                        if (AeroHdCallBoostEnabled()) {
++                            parameters.encodings[0].min_bitrate_bps = 64 * 1000;
++                            parameters.encodings[0].network_priority = webrtc::Priority::kMedium;
++                        }
+                         _outgoingVideoTransceiver->sender()->SetParameters(parameters);
+ 
+                         _outgoingVideoTrack->set_enabled(true);

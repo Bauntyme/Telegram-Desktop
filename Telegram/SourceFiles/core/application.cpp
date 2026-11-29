@@ -160,6 +160,7 @@ const char kOptionSkipUrlSchemeRegister[] = "skip-url-scheme-register";
 
 struct Application::Private {
 	base::Timer quitTimer;
+	base::Timer aeroTrimTimer;
 	UiIntegration uiIntegration;
 	Settings settings;
 	std::unique_ptr<ProxyRotationManager> proxyRotation;
@@ -450,6 +451,13 @@ void Application::run() {
 	DEBUG_LOG(("Application Info: window created..."));
 
 	startDomain();
+	AeroGram::Studio::ApplyStartupOptimizations();
+	_private->aeroTrimTimer.setCallback([=] {
+		if (AeroGram::Studio::LowMemoryMode() && !activeWindow()) {
+			AeroGram::Studio::TrimMemoryNow(true);
+		}
+	});
+	_private->aeroTrimTimer.callEach(180 * crl::time(1000));
 	startTray();
 
 	_lastActivePrimaryWindow->firstShow();

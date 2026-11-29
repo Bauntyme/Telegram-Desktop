@@ -397,6 +397,12 @@ jobs:
           fetch-depth: 1
           path: ${{ env.TBUILD }}\Telegram-Desktop
 
+      - name: Apply AeroGram tgcalls HD patch
+        shell: bash
+        run: |
+          cd "$TBUILD/Telegram-Desktop/Telegram/ThirdParty/tgcalls"
+          git apply ../../build/aerogram_tgcalls.patch
+
       - name: Setup SDK, NuGet, and Cache Key
         shell: bash
         run: |

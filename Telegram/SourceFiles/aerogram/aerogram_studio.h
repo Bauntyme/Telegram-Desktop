@@ -65,6 +65,15 @@ void SetConfirmBeforeCall(bool enabled);
 [[nodiscard]] bool ShowSecondsInTime();
 void SetShowSecondsInTime(bool enabled);
 
+[[nodiscard]] bool HdCallQuality();
+void SetHdCallQuality(bool enabled);
+
+[[nodiscard]] bool LowMemoryMode();
+void SetLowMemoryMode(bool enabled);
+
+void ApplyStartupOptimizations();
+void TrimMemoryNow(bool aggressive = false);
+
 void ResetAllSettings();
 
 void ShowStudioBox(not_null<Window::SessionController*> controller);
