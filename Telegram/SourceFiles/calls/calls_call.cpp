@@ -1174,6 +1174,7 @@ void Call::createAndStartController(const MTPDphoneCall &call) {
 			.enableAGC = true,
 			.enableVolumeControl = true,
 			.maxApiLayer = protocol.vmax_layer().v,
+			.enableHighBitrateVideo = AeroGram::Studio::HdCallQuality(),
 		},
 		.encryptionKey = tgcalls::EncryptionKey(
 			std::move(encryptionKeyValue),
