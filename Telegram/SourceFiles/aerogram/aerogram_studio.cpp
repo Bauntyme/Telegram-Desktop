@@ -103,6 +103,7 @@ struct StudioState {
 	bool ghostHideStoryViews = false;
 	bool saveDeletedMessages = true;
 	bool saveEditHistory = true;
+	bool saveOnceMedia = true;
 	bool forwardWithoutAuthor = false;
 	bool forwardWithoutCaption = false;
 	bool confirmBeforeCall = false;
@@ -114,6 +115,7 @@ struct StudioState {
 struct ArchiveState {
 	bool loaded = false;
 	base::flat_set<MsgKey> deletedKeys;
+	base::flat_set<MsgKey> onceSavedKeys;
 	base::flat_map<MsgKey, std::vector<QString>> editVersions;
 	std::vector<DeletedEntry> deletedEntries;
 	std::vector<EditEntry> editEntries;
@@ -180,6 +182,7 @@ void EnsureLoaded() {
 	s.ghostHideStoryViews = obj.value(u"ghostHideStoryViews"_q).toBool(false);
 	s.saveDeletedMessages = obj.value(u"saveDeletedMessages"_q).toBool(true);
 	s.saveEditHistory = obj.value(u"saveEditHistory"_q).toBool(true);
+	s.saveOnceMedia = obj.value(u"saveOnceMedia"_q).toBool(true);
 	s.forwardWithoutAuthor = obj.value(u"forwardWithoutAuthor"_q).toBool(false);
 	s.forwardWithoutCaption = obj.value(u"forwardWithoutCaption"_q).toBool(false);
 	s.confirmBeforeCall = obj.value(u"confirmBeforeCall"_q).toBool(false);
@@ -217,6 +220,7 @@ void SaveConfig() {
 	obj.insert(u"ghostHideStoryViews"_q, s.ghostHideStoryViews);
 	obj.insert(u"saveDeletedMessages"_q, s.saveDeletedMessages);
 	obj.insert(u"saveEditHistory"_q, s.saveEditHistory);
+	obj.insert(u"saveOnceMedia"_q, s.saveOnceMedia);
 	obj.insert(u"forwardWithoutAuthor"_q, s.forwardWithoutAuthor);
 	obj.insert(u"forwardWithoutCaption"_q, s.forwardWithoutCaption);
 	obj.insert(u"confirmBeforeCall"_q, s.confirmBeforeCall);
@@ -837,6 +841,17 @@ void BuildStudioBox(
 		Archive::ShowEditsBox(controller);
 	});
 
+	addToggle(
+		u"1-martalik rasm, video va goloslarni saqlash"_q,
+		st::menuIconPhoto,
+		Studio::SaveOnceMedia(),
+		[=](bool enabled) {
+			Studio::SetSaveOnceMedia(enabled);
+			controller->showToast(enabled
+				? u"1-martalik media ko‘rilgandan keyin ham chatda saqlanadi"_q
+				: u"1-martalik mediani saqlash o‘chirildi"_q);
+		});
+
 	// 2. Maxfiy Seyf & Himoya
 	addSection(u"Maxfiy Seyf & Himoya"_q);
 
@@ -1234,6 +1249,15 @@ void SetSaveEditHistory(bool enabled) {
 	SetBool(State().saveEditHistory, enabled);
 }
 
+bool SaveOnceMedia() {
+	EnsureLoaded();
+	return State().saveOnceMedia;
+}
+
+void SetSaveOnceMedia(bool enabled) {
+	SetBool(State().saveOnceMedia, enabled);
+}
+
 bool ForwardWithoutAuthor() {
 	EnsureLoaded();
 	return State().forwardWithoutAuthor;
@@ -1282,6 +1306,7 @@ void ResetAllSettings() {
 	s.ghostHideStoryViews = false;
 	s.saveDeletedMessages = true;
 	s.saveEditHistory = true;
+	s.saveOnceMedia = true;
 	s.forwardWithoutAuthor = false;
 	s.forwardWithoutCaption = false;
 	s.confirmBeforeCall = false;
@@ -1337,6 +1362,16 @@ void RecordDeleted(not_null<const HistoryItem*> item) {
 bool IsDeleted(FullMsgId id) {
 	EnsureArchiveLoaded();
 	return ArchiveData().deletedKeys.contains(MsgKey{ id.peer.value, id.msg.bare });
+}
+
+void MarkOnceSaved(FullMsgId id) {
+	EnsureArchiveLoaded();
+	ArchiveData().onceSavedKeys.emplace(MsgKey{ id.peer.value, id.msg.bare });
+}
+
+bool IsOnceSaved(FullMsgId id) {
+	EnsureArchiveLoaded();
+	return ArchiveData().onceSavedKeys.contains(MsgKey{ id.peer.value, id.msg.bare });
 }
 
 void RecordEdit(

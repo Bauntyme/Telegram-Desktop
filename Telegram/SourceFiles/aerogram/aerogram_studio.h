@@ -50,6 +50,9 @@ void SetSaveDeletedMessages(bool enabled);
 [[nodiscard]] bool SaveEditHistory();
 void SetSaveEditHistory(bool enabled);
 
+[[nodiscard]] bool SaveOnceMedia();
+void SetSaveOnceMedia(bool enabled);
+
 [[nodiscard]] bool ForwardWithoutAuthor();
 void SetForwardWithoutAuthor(bool enabled);
 
@@ -72,6 +75,9 @@ namespace Archive {
 
 void RecordDeleted(not_null<const HistoryItem*> item);
 [[nodiscard]] bool IsDeleted(FullMsgId id);
+
+void MarkOnceSaved(FullMsgId id);
+[[nodiscard]] bool IsOnceSaved(FullMsgId id);
 
 void RecordEdit(
 	not_null<const HistoryItem*> item,

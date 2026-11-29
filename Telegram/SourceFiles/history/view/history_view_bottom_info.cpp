@@ -507,6 +507,8 @@ void BottomInfo::layoutDateText() {
 		: QString();
 	const auto deletedPrefix = (_data.flags & Data::Flag::Deleted)
 		? u"🗑 o‘chirilgan  "_q
+		: _data.onceSaved
+		? u"💾 saqlandi  "_q
 		: QString();
 	const auto author = _data.author;
 	const auto prefix = !author.isEmpty() ? u", "_q : QString();
@@ -712,6 +714,9 @@ BottomInfo::Data BottomInfoDataFromMessage(not_null<Message*> message) {
 	}
 	if (AeroGram::Archive::IsDeleted(item->fullId())) {
 		result.flags |= Flag::Deleted;
+	}
+	if (AeroGram::Archive::IsOnceSaved(item->fullId())) {
+		result.onceSaved = true;
 	}
 	if (IsAnchoredEphemeral(item)) {
 		result.flags |= Flag::Updated;

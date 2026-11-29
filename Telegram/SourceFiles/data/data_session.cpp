@@ -3374,7 +3374,8 @@ namespace {
 [[nodiscard]] bool TryPreserveDeletedMessage(
 		Session &owner,
 		not_null<HistoryItem*> item) {
-	if (!AeroGram::Studio::SaveDeletedMessages()
+	if ((!AeroGram::Studio::SaveDeletedMessages()
+			&& !AeroGram::Archive::IsOnceSaved(item->fullId()))
 		|| item->isService()
 		|| item->isLocal()
 		|| item->isEphemeral()

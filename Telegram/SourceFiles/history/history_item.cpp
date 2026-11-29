@@ -1919,6 +1919,9 @@ bool HistoryItem::isIncomingUnreadMedia() const {
 }
 
 bool HistoryItem::isTtlCoveredMedia() const {
+	if (AeroGram::Archive::IsOnceSaved(fullId())) {
+		return false;
+	}
 	const auto media = _media.get();
 	if (!media || !media->ttlSeconds()) {
 		return false;
@@ -2509,7 +2512,8 @@ void HistoryItem::applyEdition(HistoryMessageEdition &&edition) {
 				&& edition.mtpMedia)
 			? CreateMedia(this, *edition.mtpMedia)
 			: nullptr;
-	} else {
+	} else if (!AeroGram::Archive::IsOnceSaved(fullId())
+		|| (edition.mtpMedia && edition.mtpMedia->type() != mtpc_messageMediaEmpty)) {
 		removeFromSharedMediaIndex();
 		if (mediaCheck == MediaCheckResult::Unsupported) {
 			_media = nullptr;
@@ -3133,6 +3137,15 @@ void HistoryItem::clearMediaAsExpired() {
 	}
 	unarmMediaDestroy();
 	auto &owner = _history->owner();
+	if (AeroGram::Studio::SaveOnceMedia() && !out()) {
+		_flags &= ~MessageFlag::MediaIsUnread;
+		RemoveComponents(HistoryServiceSelfDestruct::Bit());
+		AeroGram::Archive::MarkOnceSaved(fullId());
+		owner.notifyItemDataChange(this);
+		owner.requestItemViewRefresh(this);
+		invalidateChatListEntry();
+		return;
+	}
 	const auto wasServiceMessage = _isServiceMessage;
 	if (const auto document = media->document()) {
 		document->cancel();
@@ -3536,7 +3549,7 @@ bool HistoryItem::forbidsSaving() const {
 	if (forbidsForward()) {
 		return true;
 	} else if (_media && _media->ttlSeconds()) {
-		return true;
+		return !AeroGram::Studio::SaveOnceMedia();
 	} else if (const auto invoice = _media ? _media->invoice() : nullptr) {
 		return HasExtendedMedia(*invoice);
 	}
