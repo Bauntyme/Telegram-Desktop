@@ -4,9 +4,11 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "aerogram/aerogram_studio.h"
 
 #include "api/api_updates.h"
+#include "base/flat_map.h"
 #include "base/flat_set.h"
 #include "base/options.h"
 #include "base/qt/qt_common_adapters.h"
+#include "base/unixtime.h"
 #include "boxes/connection_box.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -14,12 +16,14 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "core/version.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
+#include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "dialogs/dialogs_entry.h"
 #include "dialogs/dialogs_indexed_list.h"
 #include "dialogs/dialogs_row.h"
 #include "history/history.h"
+#include "history/history_item.h"
 #include "history/view/history_view_message.h"
 #include "history/view/history_view_quick_action.h"
 #include "info/profile/info_profile_actions.h"
@@ -55,6 +59,39 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 namespace AeroGram {
 namespace {
 
+constexpr auto kMaxArchiveEntries = 350;
+
+[[nodiscard]] const QString &EditHistoryMarker() {
+	static const auto kMarker = u"\n\n─── ✏️ Oldingi tahrir"_q;
+	return kMarker;
+}
+
+struct MsgKey {
+	uint64 peer = 0;
+	int64 msg = 0;
+
+	friend inline auto operator<=>(const MsgKey &, const MsgKey &) = default;
+};
+
+struct DeletedEntry {
+	uint64 peerId = 0;
+	int64 msgId = 0;
+	QString chatName;
+	QString senderName;
+	QString timeText;
+	QString text;
+};
+
+struct EditEntry {
+	uint64 peerId = 0;
+	int64 msgId = 0;
+	QString chatName;
+	QString senderName;
+	QString timeText;
+	QString oldText;
+	QString newText;
+};
+
 struct StudioState {
 	bool loaded = false;
 	bool ghostBlur = false;
@@ -64,16 +101,32 @@ struct StudioState {
 	bool ghostDontSendTyping = false;
 	bool ghostStayOffline = false;
 	bool ghostHideStoryViews = false;
+	bool saveDeletedMessages = true;
+	bool saveEditHistory = true;
 	bool forwardWithoutAuthor = false;
 	bool forwardWithoutCaption = false;
 	bool confirmBeforeCall = false;
+	bool showSecondsInTime = false;
 	QString pinHash;
 	base::flat_set<uint64> hiddenPeers;
+};
+
+struct ArchiveState {
+	bool loaded = false;
+	base::flat_set<MsgKey> deletedKeys;
+	base::flat_map<MsgKey, std::vector<QString>> editVersions;
+	std::vector<DeletedEntry> deletedEntries;
+	std::vector<EditEntry> editEntries;
 };
 
 StudioState &State() {
 	static StudioState s;
 	return s;
+}
+
+ArchiveState &ArchiveData() {
+	static ArchiveState a;
+	return a;
 }
 
 rpl::event_stream<bool> &ScreenshotStream() {
@@ -83,6 +136,10 @@ rpl::event_stream<bool> &ScreenshotStream() {
 
 QString ConfigPath() {
 	return cWorkingDir() + u"tdata/aerogram_studio.json"_q;
+}
+
+QString ArchivePath() {
+	return cWorkingDir() + u"tdata/aerogram_history.json"_q;
 }
 
 QString HashPin(const QString &pin) {
@@ -121,9 +178,12 @@ void EnsureLoaded() {
 	s.ghostDontSendTyping = obj.value(u"ghostDontSendTyping"_q).toBool(false);
 	s.ghostStayOffline = obj.value(u"ghostStayOffline"_q).toBool(false);
 	s.ghostHideStoryViews = obj.value(u"ghostHideStoryViews"_q).toBool(false);
+	s.saveDeletedMessages = obj.value(u"saveDeletedMessages"_q).toBool(true);
+	s.saveEditHistory = obj.value(u"saveEditHistory"_q).toBool(true);
 	s.forwardWithoutAuthor = obj.value(u"forwardWithoutAuthor"_q).toBool(false);
 	s.forwardWithoutCaption = obj.value(u"forwardWithoutCaption"_q).toBool(false);
 	s.confirmBeforeCall = obj.value(u"confirmBeforeCall"_q).toBool(false);
+	s.showSecondsInTime = obj.value(u"showSecondsInTime"_q).toBool(false);
 	s.pinHash = obj.value(u"pinHash"_q).toString();
 	const auto arr = obj.value(u"hiddenPeers"_q).toArray();
 	for (const auto &v : arr) {
@@ -155,15 +215,124 @@ void SaveConfig() {
 	obj.insert(u"ghostDontSendTyping"_q, s.ghostDontSendTyping);
 	obj.insert(u"ghostStayOffline"_q, s.ghostStayOffline);
 	obj.insert(u"ghostHideStoryViews"_q, s.ghostHideStoryViews);
+	obj.insert(u"saveDeletedMessages"_q, s.saveDeletedMessages);
+	obj.insert(u"saveEditHistory"_q, s.saveEditHistory);
 	obj.insert(u"forwardWithoutAuthor"_q, s.forwardWithoutAuthor);
 	obj.insert(u"forwardWithoutCaption"_q, s.forwardWithoutCaption);
 	obj.insert(u"confirmBeforeCall"_q, s.confirmBeforeCall);
+	obj.insert(u"showSecondsInTime"_q, s.showSecondsInTime);
 	obj.insert(u"pinHash"_q, s.pinHash);
 	obj.insert(u"hiddenPeers"_q, arr);
 	QFile f(ConfigPath());
 	if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
 		f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 	}
+}
+
+void EnsureArchiveLoaded() {
+	auto &a = ArchiveData();
+	if (a.loaded) {
+		return;
+	}
+	const auto dir = cWorkingDir();
+	if (dir.isEmpty()) {
+		return;
+	}
+	a.loaded = true;
+	QFile f(ArchivePath());
+	if (!f.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto doc = QJsonDocument::fromJson(f.readAll());
+	if (!doc.isObject()) {
+		return;
+	}
+	const auto obj = doc.object();
+	for (const auto &v : obj.value(u"deleted"_q).toArray()) {
+		const auto o = v.toObject();
+		bool okP = false;
+		bool okM = false;
+		const auto peerId = o.value(u"p"_q).toString().toULongLong(&okP);
+		const auto msgId = o.value(u"m"_q).toString().toLongLong(&okM);
+		if (okP && okM) {
+			a.deletedKeys.emplace(MsgKey{ peerId, msgId });
+			a.deletedEntries.push_back(DeletedEntry{
+				.peerId = peerId,
+				.msgId = msgId,
+				.chatName = o.value(u"c"_q).toString(),
+				.senderName = o.value(u"s"_q).toString(),
+				.timeText = o.value(u"t"_q).toString(),
+				.text = o.value(u"x"_q).toString(),
+			});
+		}
+	}
+	for (const auto &v : obj.value(u"edits"_q).toArray()) {
+		const auto o = v.toObject();
+		bool okP = false;
+		bool okM = false;
+		const auto peerId = o.value(u"p"_q).toString().toULongLong(&okP);
+		const auto msgId = o.value(u"m"_q).toString().toLongLong(&okM);
+		const auto oldText = o.value(u"o"_q).toString();
+		if (okP && okM) {
+			if (!oldText.isEmpty()) {
+				a.editVersions[MsgKey{ peerId, msgId }].push_back(oldText);
+			}
+			a.editEntries.push_back(EditEntry{
+				.peerId = peerId,
+				.msgId = msgId,
+				.chatName = o.value(u"c"_q).toString(),
+				.senderName = o.value(u"s"_q).toString(),
+				.timeText = o.value(u"t"_q).toString(),
+				.oldText = oldText,
+				.newText = o.value(u"n"_q).toString(),
+			});
+		}
+	}
+}
+
+void SaveArchive() {
+	EnsureArchiveLoaded();
+	const auto dir = cWorkingDir();
+	if (dir.isEmpty()) {
+		return;
+	}
+	QDir().mkpath(dir + u"tdata"_q);
+	const auto &a = ArchiveData();
+	QJsonArray delArr;
+	for (const auto &e : a.deletedEntries) {
+		QJsonObject o;
+		o.insert(u"p"_q, QString::number(e.peerId));
+		o.insert(u"m"_q, QString::number(e.msgId));
+		o.insert(u"c"_q, e.chatName);
+		o.insert(u"s"_q, e.senderName);
+		o.insert(u"t"_q, e.timeText);
+		o.insert(u"x"_q, e.text);
+		delArr.append(o);
+	}
+	QJsonArray editArr;
+	for (const auto &e : a.editEntries) {
+		QJsonObject o;
+		o.insert(u"p"_q, QString::number(e.peerId));
+		o.insert(u"m"_q, QString::number(e.msgId));
+		o.insert(u"c"_q, e.chatName);
+		o.insert(u"s"_q, e.senderName);
+		o.insert(u"t"_q, e.timeText);
+		o.insert(u"o"_q, e.oldText);
+		o.insert(u"n"_q, e.newText);
+		editArr.append(o);
+	}
+	QJsonObject root;
+	root.insert(u"deleted"_q, delArr);
+	root.insert(u"edits"_q, editArr);
+	QFile f(ArchivePath());
+	if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+	}
+}
+
+QString StripEditMarker(const QString &text) {
+	const auto idx = text.indexOf(EditHistoryMarker());
+	return (idx >= 0) ? text.left(idx).trimmed() : text.trimmed();
 }
 
 void RepaintAllWindows() {
@@ -426,9 +595,158 @@ void BuildVaultBox(
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 }
 
+void BuildDeletedBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller) {
+	EnsureArchiveLoaded();
+	const auto &entries = ArchiveData().deletedEntries;
+	box->setTitle(rpl::single(u"Saqlangan o‘chirilgan xabarlar"_q));
+	box->setWidth(st::boxWideWidth);
+
+	const auto content = box->verticalLayout();
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		u"Suhbatdosh o‘chirgan xabarlar chat ichida «🗑 o‘chirilgan» belgisi bilan saqlanadi hamda nusxasi shu arxivda turadi."_q,
+		st::boxLabel));
+	Ui::AddSkip(content);
+
+	if (entries.empty()) {
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			u"Hozircha saqlangan o‘chirilgan xabarlar yo‘q."_q,
+			st::boxLabel));
+	} else {
+		const auto weakBox = base::make_weak(box);
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"O‘chirilganlar arxivini tozalash"_q),
+			st::settingsButton,
+			{ &st::menuIconDelete }
+		)->setClickedCallback([=] {
+			EnsureArchiveLoaded();
+			ArchiveData().deletedEntries.clear();
+			ArchiveData().deletedKeys.clear();
+			SaveArchive();
+			controller->showToast(u"O‘chirilgan xabarlar arxivi tozalandi"_q);
+			if (const auto strong = weakBox.get()) {
+				strong->closeBox();
+			}
+		});
+		Ui::AddDivider(content);
+
+		const auto start = int(entries.size());
+		const auto minIdx = std::max(0, start - 60);
+		for (int idx = start - 1; idx >= minIdx; --idx) {
+			const auto &e = entries[idx];
+			const auto header = u"🗑 %1 — %2 (%3)"_q
+				.arg(e.chatName.isEmpty() ? u"Chat"_q : e.chatName)
+				.arg(e.senderName.isEmpty() ? u"Foydalanuvchi"_q : e.senderName)
+				.arg(e.timeText);
+			Ui::AddSkip(content);
+			Ui::AddSubsectionTitle(content, rpl::single(header));
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box,
+				e.text.isEmpty() ? u"[Media xabar]"_q : e.text,
+				st::boxLabel));
+			if (e.peerId != 0) {
+				const auto peerId = PeerId(e.peerId);
+				Settings::AddButtonWithIcon(
+					content,
+					rpl::single(u"Chatni ochish"_q),
+					st::settingsButton,
+					{ &st::menuIconShowInChat }
+				)->setClickedCallback([=] {
+					if (const auto strong = weakBox.get()) {
+						strong->closeBox();
+					}
+					controller->showPeerHistory(controller->session().data().peer(peerId));
+				});
+			}
+			Ui::AddDivider(content);
+		}
+	}
+
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+}
+
+void BuildEditsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller) {
+	EnsureArchiveLoaded();
+	const auto &entries = ArchiveData().editEntries;
+	box->setTitle(rpl::single(u"Saqlangan tahrirlar tarixi"_q));
+	box->setWidth(st::boxWideWidth);
+
+	const auto content = box->verticalLayout();
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		u"Tahrirlangan xabarlarning avvalgi matnlari chat ichida xabar ostida ko‘rsatiladi va shu arxivda saqlanadi."_q,
+		st::boxLabel));
+	Ui::AddSkip(content);
+
+	if (entries.empty()) {
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			u"Hozircha saqlangan tahrirlar yo‘q."_q,
+			st::boxLabel));
+	} else {
+		const auto weakBox = base::make_weak(box);
+		Settings::AddButtonWithIcon(
+			content,
+			rpl::single(u"Tahrirlar arxivini tozalash"_q),
+			st::settingsButton,
+			{ &st::menuIconDelete }
+		)->setClickedCallback([=] {
+			EnsureArchiveLoaded();
+			ArchiveData().editEntries.clear();
+			ArchiveData().editVersions.clear();
+			SaveArchive();
+			controller->showToast(u"Tahrirlar tarixi tozalandi"_q);
+			if (const auto strong = weakBox.get()) {
+				strong->closeBox();
+			}
+		});
+		Ui::AddDivider(content);
+
+		const auto start = int(entries.size());
+		const auto minIdx = std::max(0, start - 60);
+		for (int idx = start - 1; idx >= minIdx; --idx) {
+			const auto &e = entries[idx];
+			const auto header = u"✏️ %1 — %2 (%3)"_q
+				.arg(e.chatName.isEmpty() ? u"Chat"_q : e.chatName)
+				.arg(e.senderName.isEmpty() ? u"Foydalanuvchi"_q : e.senderName)
+				.arg(e.timeText);
+			Ui::AddSkip(content);
+			Ui::AddSubsectionTitle(content, rpl::single(header));
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box,
+				u"Oldingi: %1\n\nYangi: %2"_q.arg(e.oldText, e.newText),
+				st::boxLabel));
+			if (e.peerId != 0) {
+				const auto peerId = PeerId(e.peerId);
+				Settings::AddButtonWithIcon(
+					content,
+					rpl::single(u"Chatni ochish"_q),
+					st::settingsButton,
+					{ &st::menuIconShowInChat }
+				)->setClickedCallback([=] {
+					if (const auto strong = weakBox.get()) {
+						strong->closeBox();
+					}
+					controller->showPeerHistory(controller->session().data().peer(peerId));
+				});
+			}
+			Ui::AddDivider(content);
+		}
+	}
+
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+}
+
 void BuildStudioBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller) {
+	EnsureArchiveLoaded();
 	box->setTitle(rpl::single(u"AeroGram Settings"_q));
 	box->setWidth(st::boxWideWidth);
 
@@ -474,8 +792,53 @@ void BuildStudioBox(
 		Ui::AddSubsectionTitle(content, rpl::single(title));
 	};
 
-	// 1. Maxfiy Seyf & Himoya
-	Ui::AddSubsectionTitle(content, rpl::single(u"Maxfiy Seyf & Himoya"_q));
+	// 1. O'chirilgan xabarlar & Tahrirlar tarixi
+	Ui::AddSubsectionTitle(content, rpl::single(u"Xabarlar tarixi (Anti-Delete & Edits)"_q));
+
+	addToggle(
+		u"O‘chirilgan xabarlarni saqlash"_q,
+		st::menuIconDelete,
+		Studio::SaveDeletedMessages(),
+		[=](bool enabled) {
+			Studio::SetSaveDeletedMessages(enabled);
+			controller->showToast(enabled
+				? u"O‘chirilgan xabarlar chatda va arxivda saqlanadi"_q
+				: u"O‘chirilgan xabarlarni saqlash o‘chirildi"_q);
+		});
+
+	Settings::AddButtonWithLabel(
+		content,
+		rpl::single(u"Saqlangan o‘chirilgan xabarlar"_q),
+		rpl::single(u"%1 ta"_q.arg(ArchiveData().deletedEntries.size())),
+		st::settingsButton,
+		{ &st::menuIconArchive }
+	)->setClickedCallback([=] {
+		Archive::ShowDeletedBox(controller);
+	});
+
+	addToggle(
+		u"Tahrirlar tarixini saqlash"_q,
+		st::menuIconEdit,
+		Studio::SaveEditHistory(),
+		[=](bool enabled) {
+			Studio::SetSaveEditHistory(enabled);
+			controller->showToast(enabled
+				? u"Tahrirlar tarixi (oldingi matnlar) saqlanadi"_q
+				: u"Tahrirlar tarixi o‘chirildi"_q);
+		});
+
+	Settings::AddButtonWithLabel(
+		content,
+		rpl::single(u"Saqlangan tahrirlar tarixi"_q),
+		rpl::single(u"%1 ta"_q.arg(ArchiveData().editEntries.size())),
+		st::settingsButton,
+		{ &st::menuIconDiscussion }
+	)->setClickedCallback([=] {
+		Archive::ShowEditsBox(controller);
+	});
+
+	// 2. Maxfiy Seyf & Himoya
+	addSection(u"Maxfiy Seyf & Himoya"_q);
 
 	Settings::AddButtonWithLabel(
 		content,
@@ -525,7 +888,7 @@ void BuildStudioBox(
 				: u"Ekran himoyasi o‘chirildi"_q);
 		});
 
-	// 2. Ghost Rejim
+	// 3. Ghost Rejim
 	addSection(u"Ghost rejimi (ko‘rinmaslik)"_q);
 
 	Settings::AddButtonWithLabel(
@@ -594,7 +957,7 @@ void BuildStudioBox(
 				: u"Ghost Blur o‘chirildi"_q);
 		});
 
-	// 3. Xabarlar, Tarjima va Qo‘ng‘iroqlar
+	// 4. Xabarlar, Tarjima va Qo'ng'iroqlar
 	addSection(u"Xabarlar, Tarjima va Qo‘ng‘iroqlar"_q);
 
 	addToggle(
@@ -619,6 +982,15 @@ void BuildStudioBox(
 		Studio::ConfirmBeforeCall(),
 		[=](bool enabled) {
 			Studio::SetConfirmBeforeCall(enabled);
+		});
+
+	addToggle(
+		u"Vaqtni soniyalar bilan ko‘rsatish (14:25:09)"_q,
+		st::menuIconTimer,
+		Studio::ShowSecondsInTime(),
+		[=](bool enabled) {
+			Studio::SetShowSecondsInTime(enabled);
+			RepaintAllWindows();
 		});
 
 	addToggle(
@@ -652,7 +1024,7 @@ void BuildStudioBox(
 		reopen();
 	});
 
-	// 4. Interfeys, Profil & Tarmoq
+	// 5. Interfeys, Profil & Tarmoq
 	addSection(u"Interfeys, Profil va Tarmoq"_q);
 
 	addToggle(
@@ -695,7 +1067,7 @@ void BuildStudioBox(
 			ProxiesBoxController::CreateOwningBox(&controller->session().account()));
 	});
 
-	// 5. Akkauntlar, Ekotizim & Tiklash
+	// 6. Akkauntlar, Ekotizim & Tiklash
 	addSection(u"Akkauntlar, Ekotizim va Tiklash"_q);
 
 	Settings::AddButtonWithLabel(
@@ -844,6 +1216,24 @@ void SetAllGhostEnabled(bool enabled) {
 	SaveConfig();
 }
 
+bool SaveDeletedMessages() {
+	EnsureLoaded();
+	return State().saveDeletedMessages;
+}
+
+void SetSaveDeletedMessages(bool enabled) {
+	SetBool(State().saveDeletedMessages, enabled);
+}
+
+bool SaveEditHistory() {
+	EnsureLoaded();
+	return State().saveEditHistory;
+}
+
+void SetSaveEditHistory(bool enabled) {
+	SetBool(State().saveEditHistory, enabled);
+}
+
 bool ForwardWithoutAuthor() {
 	EnsureLoaded();
 	return State().forwardWithoutAuthor;
@@ -871,6 +1261,15 @@ void SetConfirmBeforeCall(bool enabled) {
 	SetBool(State().confirmBeforeCall, enabled);
 }
 
+bool ShowSecondsInTime() {
+	EnsureLoaded();
+	return State().showSecondsInTime;
+}
+
+void SetShowSecondsInTime(bool enabled) {
+	SetBool(State().showSecondsInTime, enabled, RepaintAllWindows);
+}
+
 void ResetAllSettings() {
 	EnsureLoaded();
 	auto &s = State();
@@ -881,9 +1280,12 @@ void ResetAllSettings() {
 	s.ghostDontSendTyping = false;
 	s.ghostStayOffline = false;
 	s.ghostHideStoryViews = false;
+	s.saveDeletedMessages = true;
+	s.saveEditHistory = true;
 	s.forwardWithoutAuthor = false;
 	s.forwardWithoutCaption = false;
 	s.confirmBeforeCall = false;
+	s.showSecondsInTime = false;
 	SaveConfig();
 	ScreenshotStream().fire_copy(false);
 	RepaintAllWindows();
@@ -894,6 +1296,108 @@ void ShowStudioBox(not_null<Window::SessionController*> controller) {
 }
 
 } // namespace Studio
+
+namespace Archive {
+
+void RecordDeleted(not_null<const HistoryItem*> item) {
+	EnsureArchiveLoaded();
+	const auto id = item->fullId();
+	const auto key = MsgKey{ id.peer.value, id.msg.bare };
+	auto &a = ArchiveData();
+	const auto inserted = a.deletedKeys.emplace(key).second;
+	if (!inserted) {
+		return;
+	}
+	const auto peer = item->history()->peer;
+	const auto chatName = peer->isSelf()
+		? tr::lng_saved_messages(tr::now)
+		: peer->name();
+	const auto senderName = item->from()->name();
+	const auto timeText = base::unixtime::parse(item->date())
+		.toString(u"dd.MM.yyyy HH:mm:ss"_q);
+	auto text = StripEditMarker(item->originalText().text);
+	if (text.isEmpty()) {
+		text = item->notificationText().text;
+	}
+	a.deletedEntries.push_back(DeletedEntry{
+		.peerId = id.peer.value,
+		.msgId = id.msg.bare,
+		.chatName = chatName,
+		.senderName = senderName,
+		.timeText = timeText,
+		.text = text,
+	});
+	if (int(a.deletedEntries.size()) > kMaxArchiveEntries) {
+		const auto excess = int(a.deletedEntries.size()) - kMaxArchiveEntries;
+		a.deletedEntries.erase(a.deletedEntries.begin(), a.deletedEntries.begin() + excess);
+	}
+	SaveArchive();
+}
+
+bool IsDeleted(FullMsgId id) {
+	EnsureArchiveLoaded();
+	return ArchiveData().deletedKeys.contains(MsgKey{ id.peer.value, id.msg.bare });
+}
+
+void RecordEdit(
+		not_null<const HistoryItem*> item,
+		const QString &oldRawText,
+		TextWithEntities &newText) {
+	EnsureArchiveLoaded();
+	const auto oldClean = StripEditMarker(oldRawText);
+	const auto newClean = StripEditMarker(newText.text);
+	if (oldClean.isEmpty() || newClean.isEmpty() || oldClean == newClean) {
+		return;
+	}
+	const auto id = item->fullId();
+	const auto key = MsgKey{ id.peer.value, id.msg.bare };
+	auto &a = ArchiveData();
+	auto &versions = a.editVersions[key];
+	if (versions.empty() || versions.back() != oldClean) {
+		versions.push_back(oldClean);
+		if (int(versions.size()) > 10) {
+			versions.erase(versions.begin());
+		}
+	}
+
+	const auto peer = item->history()->peer;
+	const auto chatName = peer->isSelf()
+		? tr::lng_saved_messages(tr::now)
+		: peer->name();
+	const auto senderName = item->from()->name();
+	const auto timeText = base::unixtime::parse(base::unixtime::now())
+		.toString(u"dd.MM.yyyy HH:mm:ss"_q);
+	a.editEntries.push_back(EditEntry{
+		.peerId = id.peer.value,
+		.msgId = id.msg.bare,
+		.chatName = chatName,
+		.senderName = senderName,
+		.timeText = timeText,
+		.oldText = oldClean,
+		.newText = newClean,
+	});
+	if (int(a.editEntries.size()) > kMaxArchiveEntries) {
+		const auto excess = int(a.editEntries.size()) - kMaxArchiveEntries;
+		a.editEntries.erase(a.editEntries.begin(), a.editEntries.begin() + excess);
+	}
+	SaveArchive();
+
+	auto footer = EditHistoryMarker() + u"lar ───"_q;
+	for (int i = 0; i < int(versions.size()); ++i) {
+		footer += u"\n%1) %2"_q.arg(i + 1).arg(versions[i]);
+	}
+	newText.text += footer;
+}
+
+void ShowDeletedBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box(BuildDeletedBox, controller));
+}
+
+void ShowEditsBox(not_null<Window::SessionController*> controller) {
+	controller->show(Box(BuildEditsBox, controller));
+}
+
+} // namespace Archive
 
 namespace Vault {
 

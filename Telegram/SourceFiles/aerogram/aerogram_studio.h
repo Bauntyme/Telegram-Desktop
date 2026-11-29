@@ -9,6 +9,7 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include <vector>
 
 class History;
+class HistoryItem;
 
 namespace Window {
 class SessionController;
@@ -43,6 +44,12 @@ void SetGhostHideStoryViews(bool enabled);
 [[nodiscard]] bool AnyGhostEnabled();
 void SetAllGhostEnabled(bool enabled);
 
+[[nodiscard]] bool SaveDeletedMessages();
+void SetSaveDeletedMessages(bool enabled);
+
+[[nodiscard]] bool SaveEditHistory();
+void SetSaveEditHistory(bool enabled);
+
 [[nodiscard]] bool ForwardWithoutAuthor();
 void SetForwardWithoutAuthor(bool enabled);
 
@@ -52,11 +59,29 @@ void SetForwardWithoutCaption(bool enabled);
 [[nodiscard]] bool ConfirmBeforeCall();
 void SetConfirmBeforeCall(bool enabled);
 
+[[nodiscard]] bool ShowSecondsInTime();
+void SetShowSecondsInTime(bool enabled);
+
 void ResetAllSettings();
 
 void ShowStudioBox(not_null<Window::SessionController*> controller);
 
 } // namespace Studio
+
+namespace Archive {
+
+void RecordDeleted(not_null<const HistoryItem*> item);
+[[nodiscard]] bool IsDeleted(FullMsgId id);
+
+void RecordEdit(
+	not_null<const HistoryItem*> item,
+	const QString &oldRawText,
+	TextWithEntities &newText);
+
+void ShowDeletedBox(not_null<Window::SessionController*> controller);
+void ShowEditsBox(not_null<Window::SessionController*> controller);
+
+} // namespace Archive
 
 namespace Vault {
 

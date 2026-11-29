@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_item.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_premium.h"
 #include "api/api_sensitive_content.h"
 #include "api/api_text_entities.h"
@@ -2554,6 +2555,12 @@ void HistoryItem::applyEdition(HistoryMessageEdition &&edition) {
 		setServiceText(std::move(serviceText));
 		addToSharedMediaIndex();
 	} else {
+		if (AeroGram::Studio::SaveEditHistory()) {
+			AeroGram::Archive::RecordEdit(
+				this,
+				originalText().text,
+				updatedText);
+		}
 		setText(std::move(updatedText));
 		addToSharedMediaIndex();
 	}
