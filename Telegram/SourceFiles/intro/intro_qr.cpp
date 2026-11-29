@@ -34,8 +34,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_intro.h"
 
-#include <QtGui/QPainterPath>
-
 namespace Intro {
 namespace details {
 namespace {
@@ -576,28 +574,17 @@ QImage TelegramLogoImage() {
 	{
 		auto p = QPainter(&result);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setBrush(Qt::white);
-		p.setPen(Qt::NoPen);
-		p.drawEllipse(QRect(QPoint(), size));
 		static const auto RawLogo = QImage(u":/gui/art/logo_256_no_margin.png"_q);
 		if (!RawLogo.isNull()) {
-			const auto inset = 2.;
-			const auto inner = QRectF(
-				inset,
-				inset,
-				size.width() - inset * 2.,
-				size.height() - inset * 2.);
-			QPainterPath clip;
-			clip.addEllipse(inner);
-			p.setClipPath(clip);
 			auto scaled = RawLogo.scaled(
-				(inner.size() * ratio).toSize(),
+				size * ratio,
 				Qt::KeepAspectRatio,
 				Qt::SmoothTransformation);
 			scaled.setDevicePixelRatio(ratio);
-			p.drawImage(inner, scaled);
+			p.drawImage(QRect(QPoint(), size), scaled);
 		} else {
 			p.setBrush(QrActiveColor());
+			p.setPen(Qt::NoPen);
 			p.drawEllipse(QRect(QPoint(), size));
 			st::introQrPlane.paintInCenter(p, QRect(QPoint(), size));
 		}

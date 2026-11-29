@@ -265,7 +265,8 @@ Updates::Updates(not_null<Main::Session*> session)
 , _bySeqTimer([=] { getDifference(); })
 , _byMinChannelTimer([=] { getDifference(); })
 , _failDifferenceTimer([=] { getDifferenceAfterFail(); })
-, _idleFinishTimer([=] { checkIdleFinish(); }) {
+, _idleFinishTimer([=] { checkIdleFinish(); })
+, _ghostOfflineTimer([=] { forceOffline(true); }) {
 	_ptsWaiter.setRequesting(true);
 
 	session->account().mtpUpdates(
@@ -1066,6 +1067,61 @@ void Updates::updateOnline(crl::time lastNonIdleTime) {
 	updateOnline(lastNonIdleTime, false);
 }
 
+void Updates::forceOffline(bool immediate) {
+	if (!immediate) {
+		scheduleForceOfflineIfGhost();
+		return;
+	}
+	_ghostOfflineTimer.cancel();
+	api().request(base::take(_onlineRequest)).cancel();
+
+	const auto ms = crl::now();
+	_lastWasOnline = false;
+	_lastSetOnline = ms;
+	_lastForcedOfflineMs = ms;
+	_forcedOfflineOnce = true;
+
+	if (!Core::Quitting()) {
+		_onlineRequest = api().request(MTPaccount_UpdateStatus(
+			MTP_bool(true)
+		)).send();
+	} else {
+		_onlineRequest = api().request(MTPaccount_UpdateStatus(
+			MTP_bool(true)
+		)).done([=] {
+			Core::App().quitPreventFinished();
+		}).fail([=] {
+			Core::App().quitPreventFinished();
+		}).send();
+	}
+
+	const auto self = session().user();
+	self->updateLastseen(Data::LastseenStatus::OnlineTill(
+		base::unixtime::now() - 1));
+	session().changes().peerUpdated(
+		self,
+		Data::PeerUpdate::Flag::OnlineStatus);
+	api().saveCurrentDraftToCloud();
+	session().data().maybeStopWatchForOffline(self);
+}
+
+void Updates::scheduleForceOfflineIfGhost() {
+	if (!AeroGram::Studio::GhostStayOffline() || Core::Quitting()) {
+		return;
+	}
+	const auto ms = crl::now();
+	const auto elapsed = _lastForcedOfflineMs
+		? (ms - _lastForcedOfflineMs)
+		: crl::time(10000);
+	const auto delay = (elapsed >= 2500)
+		? crl::time(650)
+		: (crl::time(2500) - elapsed);
+	if (!_ghostOfflineTimer.isActive()
+		|| _ghostOfflineTimer.remainingTime() > delay) {
+		_ghostOfflineTimer.callOnce(delay);
+	}
+}
+
 bool Updates::isIdle() const {
 	return _isIdle.current();
 }
@@ -1083,7 +1139,13 @@ void Updates::updateOnline(crl::time lastNonIdleTime, bool gotOtherOffline) {
 	});
 
 	const auto &config = _session->serverConfig();
-	bool isOnline = !AeroGram::Studio::GhostStayOffline()
+	const auto ghostOffline = AeroGram::Studio::GhostStayOffline();
+	if (ghostOffline && !_forcedOfflineOnce) {
+		forceOffline(true);
+		_onlineTimer.callOnce(config.onlineUpdatePeriod);
+		return;
+	}
+	bool isOnline = !ghostOffline
 		&& Core::App().hasActiveWindow(&session());
 	int updateIn = config.onlineUpdatePeriod;
 	Assert(updateIn >= 0);
@@ -2234,6 +2296,9 @@ void Updates::feedUpdate(const MTPUpdate &update) {
 			} else if (d.vstatus().type() == mtpc_userStatusOnline) {
 				cSetOtherOnline(
 					d.vstatus().c_userStatusOnline().vexpires().v);
+				if (AeroGram::Studio::GhostStayOffline()) {
+					scheduleForceOfflineIfGhost();
+				}
 			}
 		}
 	} break;

@@ -1,1 +1,6 @@
-<svg width="1000px" height="1000px" viewBox="0 0 1000 1000" version="1.1" xmlns="http://www.w3.org/2000/svg"><g id="Artboard" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd"><path d="M500,175 L790,795 L650,795 L575,635 L500,605 L425,635 L350,795 L210,795 Z M500,350 L445,510 L500,478 L555,510 Z" id="AeroMark" fill="#FFFFFF"></path></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="16px" height="16px" viewBox="0 0 16 16" version="1.1" xmlns="http://www.w3.org/2000/svg">
+    <g id="plane" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd">
+        <path d="M8.00,1.57 L14.53,13.95 L10.83,12.99 L8.00,11.48 L5.17,12.99 L1.47,13.95 Z M8.00,5.50 L5.98,10.30 L8.00,9.08 L10.02,10.30 Z" id="AeroMark" fill="#FFFFFF" fill-rule="evenodd"></path>
+    </g>
+</svg>

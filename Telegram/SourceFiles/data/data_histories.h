@@ -59,6 +59,7 @@ public:
 	void clearAll();
 
 	void readInbox(not_null<History*> history);
+	void readInboxExplicit(not_null<History*> history);
 	void readInboxTill(not_null<HistoryItem*> item);
 	void readInboxTill(not_null<History*> history, MsgId tillId);
 	void readInboxOnNewMessage(not_null<HistoryItem*> item);
@@ -201,7 +202,13 @@ private:
 		}
 	}
 
+	void readInbox(not_null<History*> history, bool bypassGhost);
 	void readInboxTill(not_null<History*> history, MsgId tillId, bool force);
+	void readInboxTill(
+		not_null<History*> history,
+		MsgId tillId,
+		bool force,
+		bool bypassGhost);
 	void readShownTill(
 		not_null<HistoryItem*> shown,
 		MsgId tillId,

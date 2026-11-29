@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "apiwrap.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "api/api_attached_stickers.h"
 #include "api/api_authorizations.h"
 #include "api/api_blocked_peers.h"
@@ -3916,6 +3917,9 @@ void ApiWrap::sendAction(const SendAction &action) {
 			_session->data().histories().readInbox(action.history);
 		}
 		action.history->getReadyFor(ShowAtTheEndMsgId);
+	}
+	if (AeroGram::Studio::GhostStayOffline()) {
+		_session->updates().scheduleForceOfflineIfGhost();
 	}
 	_sendActions.fire_copy(action);
 }

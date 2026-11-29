@@ -38,6 +38,7 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "history/view/history_view_quick_action.h"
 #include "info/profile/info_profile_actions.h"
 #include "lang/lang_keys.h"
+#include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "mainwindow.h"
@@ -373,6 +374,27 @@ void RepaintAllWindows() {
 	Core::App().refreshApplicationIcon();
 	if (const auto w = Core::App().activeWindow()) {
 		w->widget()->update();
+	}
+}
+
+void SyncGhostOnlineStatus(bool stayOffline) {
+	for (const auto &entry : Core::App().domain().accounts()) {
+		if (entry.account && entry.account->sessionExists()) {
+			auto &updates = entry.account->session().updates();
+			if (stayOffline) {
+				updates.forceOffline(true);
+			} else {
+				updates.updateOnline(crl::now());
+			}
+		}
+	}
+}
+
+void RefreshActiveWindowReadState() {
+	if (const auto w = Core::App().activePrimaryWindow()) {
+		if (const auto widget = w->widget()) {
+			widget->checkActivation();
+		}
 	}
 }
 
@@ -945,7 +967,6 @@ void BuildStudioBox(
 	)->setClickedCallback([=] {
 		const auto next = !Studio::AnyGhostEnabled();
 		Studio::SetAllGhostEnabled(next);
-		controller->session().updates().updateOnline(crl::now());
 		controller->showToast(next
 			? u"Barcha Ghost funksiyalari yoqildi"_q
 			: u"Barcha Ghost funksiyalari o‘chirildi"_q);
@@ -969,9 +990,8 @@ void BuildStudioBox(
 		Studio::GhostStayOffline(),
 		[=](bool enabled) {
 			Studio::SetGhostStayOffline(enabled);
-			controller->session().updates().updateOnline(crl::now());
 			controller->showToast(enabled
-				? u"Offline Ghost rejimi yoqildi"_q
+				? u"Offline Ghost rejimi yoqildi — doimo offline"_q
 				: u"Onlayn holati tiklandi"_q);
 		});
 
@@ -1190,7 +1210,6 @@ void BuildStudioBox(
 			.confirmed = [=](Fn<void()> &&close) {
 				close();
 				Studio::ResetAllSettings();
-				controller->session().updates().updateOnline(crl::now());
 				controller->showToast(u"AeroGram sozlamalari asl holatiga qaytarildi"_q);
 				reopen();
 			},
@@ -1244,7 +1263,11 @@ bool GhostDontReadMessages() {
 }
 
 void SetGhostDontReadMessages(bool enabled) {
-	SetBool(State().ghostDontRead, enabled);
+	SetBool(State().ghostDontRead, enabled, [=] {
+		if (!enabled) {
+			RefreshActiveWindowReadState();
+		}
+	});
 }
 
 bool GhostDontSendTyping() {
@@ -1262,7 +1285,9 @@ bool GhostStayOffline() {
 }
 
 void SetGhostStayOffline(bool enabled) {
-	SetBool(State().ghostStayOffline, enabled);
+	SetBool(State().ghostStayOffline, enabled, [=] {
+		SyncGhostOnlineStatus(enabled);
+	});
 }
 
 bool GhostHideStoryViews() {
@@ -1291,6 +1316,10 @@ void SetAllGhostEnabled(bool enabled) {
 	s.ghostStayOffline = enabled;
 	s.ghostHideStoryViews = enabled;
 	SaveConfig();
+	SyncGhostOnlineStatus(enabled);
+	if (!enabled) {
+		RefreshActiveWindowReadState();
+	}
 }
 
 bool SaveDeletedMessages() {
@@ -1367,6 +1396,11 @@ void SetHdCallQuality(bool enabled) {
 	});
 }
 
+[[nodiscard]] int DefaultPixmapCacheLimitKb() {
+	static const auto kDefault = QPixmapCache::cacheLimit();
+	return kDefault;
+}
+
 bool LowMemoryMode() {
 	EnsureLoaded();
 	return State().lowMemoryMode;
@@ -1374,7 +1408,7 @@ bool LowMemoryMode() {
 
 void SetLowMemoryMode(bool enabled) {
 	SetBool(State().lowMemoryMode, enabled, [=] {
-		QPixmapCache::setCacheLimit(enabled ? 4096 : 12288);
+		QPixmapCache::setCacheLimit(enabled ? 4096 : DefaultPixmapCacheLimitKb());
 		if (enabled) {
 			TrimMemoryNow(true);
 		}
@@ -1383,9 +1417,10 @@ void SetLowMemoryMode(bool enabled) {
 
 void ApplyStartupOptimizations() {
 	EnsureLoaded();
+	(void)DefaultPixmapCacheLimitKb();
 	tgcalls::SetAeroHdCallBoost(State().hdCallQuality);
-	QPixmapCache::setCacheLimit(State().lowMemoryMode ? 4096 : 12288);
 	if (State().lowMemoryMode) {
+		QPixmapCache::setCacheLimit(4096);
 		TrimMemoryNow(false);
 	}
 }
@@ -1424,8 +1459,10 @@ void ResetAllSettings() {
 	s.lowMemoryMode = false;
 	SaveConfig();
 	tgcalls::SetAeroHdCallBoost(true);
-	QPixmapCache::setCacheLimit(12288);
+	QPixmapCache::setCacheLimit(DefaultPixmapCacheLimitKb());
 	ScreenshotStream().fire_copy(false);
+	SyncGhostOnlineStatus(false);
+	RefreshActiveWindowReadState();
 	RepaintAllWindows();
 }
 

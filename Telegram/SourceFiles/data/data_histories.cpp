@@ -185,22 +185,30 @@ void Histories::clearAll() {
 }
 
 void Histories::readInbox(not_null<History*> history) {
+	readInbox(history, false);
+}
+
+void Histories::readInboxExplicit(not_null<History*> history) {
+	readInbox(history, true);
+}
+
+void Histories::readInbox(not_null<History*> history, bool bypassGhost) {
 	DEBUG_LOG(("Reading: readInbox called."));
 	if (history->lastServerMessageKnown()) {
 		const auto last = history->lastServerMessage();
 		DEBUG_LOG(("Reading: last known, reading till %1."
 			).arg(last ? last->id.bare : 0));
-		readInboxTill(history, last ? last->id : 0);
+		readInboxTill(history, last ? last->id : 0, false, bypassGhost);
 		return;
 	} else if (history->loadedAtBottom()) {
 		if (const auto lastId = history->maxMsgId()) {
 			DEBUG_LOG(("Reading: loaded at bottom, maxMsgId %1."
 				).arg(lastId.bare));
-			readInboxTill(history, lastId);
+			readInboxTill(history, lastId, false, bypassGhost);
 			return;
 		} else if (history->loadedAtTop()) {
 			DEBUG_LOG(("Reading: loaded at bottom, loaded at top."));
-			readInboxTill(history, 0);
+			readInboxTill(history, 0, false, bypassGhost);
 			return;
 		}
 		DEBUG_LOG(("Reading: loaded at bottom, but requesting entry."));
@@ -211,7 +219,7 @@ void Histories::readInbox(not_null<History*> history) {
 		const auto last = history->lastServerMessage();
 		DEBUG_LOG(("Reading: got entry, reading till %1."
 			).arg(last ? last->id.bare : 0));
-		readInboxTill(history, last ? last->id : 0);
+		readInboxTill(history, last ? last->id : 0, false, bypassGhost);
 	});
 }
 
@@ -262,11 +270,26 @@ void Histories::readInboxTill(
 		not_null<History*> history,
 		MsgId tillId,
 		bool force) {
+	readInboxTill(history, tillId, force, false);
+}
+
+void Histories::readInboxTill(
+		not_null<History*> history,
+		MsgId tillId,
+		bool force,
+		bool bypassGhost) {
 	Expects(IsServerMsgId(tillId) || (!tillId && !force));
 
-	if (AeroGram::Studio::GhostDontReadMessages()) {
+	if (!bypassGhost && AeroGram::Studio::GhostDontReadMessages()) {
 		Core::App().notifications().clearIncomingFromHistory(history);
 		return;
+	}
+	if (bypassGhost
+		&& !force
+		&& IsServerMsgId(tillId)
+		&& (history->unreadCount() > 0)
+		&& !history->readInboxTillNeedsRequest(tillId)) {
+		force = true;
 	}
 
 	DEBUG_LOG(("Reading: readInboxTill %1, force %2."

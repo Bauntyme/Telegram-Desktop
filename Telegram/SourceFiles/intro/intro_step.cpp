@@ -41,8 +41,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_intro.h"
 #include "styles/style_window.h"
 
-#include <QtGui/QPainterPath>
-
 namespace Intro {
 namespace details {
 namespace {
@@ -470,7 +468,7 @@ void Step::paintCover(QPainter &p, int top) {
 	st::introCoverLeft.paint(p, left, coverHeight - st::introCoverLeft.height(), width());
 	st::introCoverRight.paint(p, width() - right - st::introCoverRight.width(), coverHeight - st::introCoverRight.height(), width());
 
-	const auto iconSize = 88;
+	const auto iconSize = 96;
 	const auto iconLeft = (width() - iconSize) / 2;
 	const auto iconTop = top + (st::introCoverHeight - iconSize) / 2;
 	static const auto RawCoverLogo = QImage(u":/gui/art/logo_256_no_margin.png"_q);
@@ -489,17 +487,8 @@ void Step::paintCover(QPainter &p, int top) {
 			CachedLogo.setDevicePixelRatio(ratio);
 		}
 		const auto target = QRect(iconLeft, iconTop, iconSize, iconSize);
-		p.save();
 		auto hq = PainterHighQualityEnabler(p);
-		QPainterPath path;
-		path.addRoundedRect(QRectF(target), 20., 20.);
-		p.setClipPath(path);
 		p.drawImage(target, CachedLogo);
-		p.setClipping(false);
-		p.setPen(QPen(QColor(255, 255, 255, 70), 1.5));
-		p.setBrush(Qt::NoBrush);
-		p.drawRoundedRect(QRectF(target).adjusted(0.75, 0.75, -0.75, -0.75), 20., 20.);
-		p.restore();
 	} else {
 		auto planeLeft = (width() - st::introCoverIcon.width()) / 2 - st::introCoverIconLeft;
 		auto planeTop = top + st::introCoverIconTop;

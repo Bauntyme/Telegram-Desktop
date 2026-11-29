@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "calls/calls_call.h"
 
+#include "aerogram/aerogram_studio.h"
+#include "api/api_updates.h"
 #include "apiwrap.h"
 #include "base/platform/base_platform_info.h"
 #include "base/openssl_help.h"
@@ -365,6 +367,9 @@ void Call::startOutgoing() {
 	const auto flags = _videoCapture
 		? MTPphone_RequestCall::Flag::f_video
 		: MTPphone_RequestCall::Flag(0);
+	if (AeroGram::Studio::GhostStayOffline()) {
+		_user->session().updates().scheduleForceOfflineIfGhost();
+	}
 	_api.request(MTPphone_RequestCall(
 		MTP_flags(flags),
 		_user->inputUser(),
@@ -500,6 +505,9 @@ void Call::actuallyAnswer() {
 		return;
 	} else {
 		_answerAfterDhConfigReceived = false;
+	}
+	if (AeroGram::Studio::GhostStayOffline()) {
+		_user->session().updates().scheduleForceOfflineIfGhost();
 	}
 	_api.request(MTPphone_AcceptCall(
 		MTP_inputPhoneCall(MTP_long(_id), MTP_long(_accessHash)),
@@ -1666,6 +1674,12 @@ void Call::handleRequestError(const QString &error) {
 		? Lang::Hard::CallErrorIncompatible().replace(
 			"{user}",
 			_user->name())
+		: (error == u"PEER_FLOOD"_q)
+		? u"Telegram cheklovi (PEER_FLOOD): hisobingizda vaqtinchalik spam cheklovi bor (@SpamBot) yoki «%1» bilan qo‘ng‘iroq qilishga ruxsat yo‘q."_q.arg(_user->name())
+		: (error == u"USER_IS_BLOCKED"_q)
+		? u"«%1» bilan qo‘ng‘iroq bloklangan (USER_IS_BLOCKED)."_q.arg(_user->name())
+		: (error == u"CALL_PEER_INVALID"_q)
+		? u"«%1» ga qo‘ng‘iroq qilib bo‘lmaydi (CALL_PEER_INVALID)."_q.arg(_user->name())
 		: error;
 	if (!inform.isEmpty()) {
 		if (const auto window = Core::App().windowFor(

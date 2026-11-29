@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_forum_topic.h"
+#include "data/data_histories.h"
 #include "data/data_poll.h"
 #include "data/data_saved_sublist.h"
 #include "data/data_session.h"
@@ -1596,6 +1597,14 @@ void Manager::notificationActionActivated(
 	if (Core::App().passcodeLocked()) {
 		return;
 	} else if (actionId == u"markAsRead"_q) {
+		if (id.contextId.sessionId && id.contextId.peerId) {
+			if (const auto session = system()->findSession(id.contextId.sessionId)) {
+				const auto history = session->data().history(id.contextId.peerId);
+				if (!id.contextId.topicRootId && !id.contextId.monoforumPeerId) {
+					history->owner().histories().readInboxExplicit(history);
+				}
+			}
+		}
 		notificationReplied(id, {});
 		return;
 	}
