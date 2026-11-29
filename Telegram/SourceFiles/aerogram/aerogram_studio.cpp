@@ -381,7 +381,7 @@ void BuildStudioBox(
 	const auto content = box->verticalLayout();
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
-		u"AeroGram Desktop %1 — rasmiy Telegram C++/Qt dvigatelida qurilgan maxfiy va tezkor mijoz."_q
+		u"AeroGram Desktop %1 — C++/Qt dvigatelida qurilgan maxfiy va tezkor mijoz."_q
 			.arg(QString::fromLatin1(AppVersionStr)),
 		st::boxLabel));
 	Ui::AddSkip(content);

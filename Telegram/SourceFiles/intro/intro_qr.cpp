@@ -34,6 +34,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_intro.h"
 
+#include <QtGui/QPainterPath>
+
 namespace Intro {
 namespace details {
 namespace {
@@ -565,18 +567,40 @@ void QrWidget::cancelled() {
 
 QImage TelegramLogoImage() {
 	const auto size = QSize(st::introQrCenterSize, st::introQrCenterSize);
+	const auto ratio = style::DevicePixelRatio();
 	auto result = QImage(
-		size * style::DevicePixelRatio(),
+		size * ratio,
 		QImage::Format_ARGB32_Premultiplied);
 	result.fill(Qt::transparent);
-	result.setDevicePixelRatio(style::DevicePixelRatio());
+	result.setDevicePixelRatio(ratio);
 	{
 		auto p = QPainter(&result);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setBrush(QrActiveColor());
+		p.setBrush(Qt::white);
 		p.setPen(Qt::NoPen);
 		p.drawEllipse(QRect(QPoint(), size));
-		st::introQrPlane.paintInCenter(p, QRect(QPoint(), size));
+		static const auto RawLogo = QImage(u":/gui/art/logo_256_no_margin.png"_q);
+		if (!RawLogo.isNull()) {
+			const auto inset = 2.;
+			const auto inner = QRectF(
+				inset,
+				inset,
+				size.width() - inset * 2.,
+				size.height() - inset * 2.);
+			QPainterPath clip;
+			clip.addEllipse(inner);
+			p.setClipPath(clip);
+			auto scaled = RawLogo.scaled(
+				(inner.size() * ratio).toSize(),
+				Qt::KeepAspectRatio,
+				Qt::SmoothTransformation);
+			scaled.setDevicePixelRatio(ratio);
+			p.drawImage(inner, scaled);
+		} else {
+			p.setBrush(QrActiveColor());
+			p.drawEllipse(QRect(QPoint(), size));
+			st::introQrPlane.paintInCenter(p, QRect(QPoint(), size));
+		}
 	}
 	return result;
 }

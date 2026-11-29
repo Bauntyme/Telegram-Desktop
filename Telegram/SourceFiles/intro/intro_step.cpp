@@ -40,6 +40,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_intro.h"
 #include "styles/style_window.h"
 
+#include <QtGui/QPainterPath>
+
 namespace Intro {
 namespace details {
 namespace {
@@ -467,16 +469,41 @@ void Step::paintCover(QPainter &p, int top) {
 	st::introCoverLeft.paint(p, left, coverHeight - st::introCoverLeft.height(), width());
 	st::introCoverRight.paint(p, width() - right - st::introCoverRight.width(), coverHeight - st::introCoverRight.height(), width());
 
-	auto planeLeft = (width() - st::introCoverIcon.width()) / 2 - st::introCoverIconLeft;
-	auto planeTop = top + st::introCoverIconTop;
-	if (top < 0 && !_hasCover) {
-		const auto ratio = float64(st::introPlaneWidth / st::introPlaneHeight);
-		auto deltaLeft = -int(base::SafeRound(ratio * top));
-//		auto deltaTop = top;
-		planeLeft += deltaLeft;
-	//	planeTop += top;
+	const auto iconSize = 88;
+	const auto iconLeft = (width() - iconSize) / 2;
+	const auto iconTop = top + (st::introCoverHeight - iconSize) / 2;
+	static const auto RawCoverLogo = QImage(u":/gui/art/logo_256_no_margin.png"_q);
+	if (!RawCoverLogo.isNull()) {
+		const int ratio = style::DevicePixelRatio();
+		static auto CachedSize = 0;
+		static auto CachedRatio = 0;
+		static QImage CachedLogo;
+		if (CachedLogo.isNull() || CachedSize != iconSize || CachedRatio != ratio) {
+			CachedSize = iconSize;
+			CachedRatio = ratio;
+			CachedLogo = RawCoverLogo.scaled(
+				QSize(iconSize, iconSize) * ratio,
+				Qt::KeepAspectRatio,
+				Qt::SmoothTransformation);
+			CachedLogo.setDevicePixelRatio(ratio);
+		}
+		const auto target = QRect(iconLeft, iconTop, iconSize, iconSize);
+		p.save();
+		auto hq = PainterHighQualityEnabler(p);
+		QPainterPath path;
+		path.addRoundedRect(QRectF(target), 20., 20.);
+		p.setClipPath(path);
+		p.drawImage(target, CachedLogo);
+		p.setClipping(false);
+		p.setPen(QPen(QColor(255, 255, 255, 70), 1.5));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(QRectF(target).adjusted(0.75, 0.75, -0.75, -0.75), 20., 20.);
+		p.restore();
+	} else {
+		auto planeLeft = (width() - st::introCoverIcon.width()) / 2 - st::introCoverIconLeft;
+		auto planeTop = top + st::introCoverIconTop;
+		st::introCoverIcon.paint(p, planeLeft, planeTop, width());
 	}
-	st::introCoverIcon.paint(p, planeLeft, planeTop, width());
 }
 
 int Step::contentLeft() const {

@@ -731,9 +731,84 @@ QString Instance::getNonDefaultValue(const QByteArray &key) const {
 		: QString();
 }
 
+namespace {
+
+[[nodiscard]] bool IsAeroGramClientKey(ushort key) {
+	const ushort keys[] = {
+		tr::lng_open_from_tray.base,
+		tr::lng_quit_from_tray.base,
+		tr::lng_tray_icon_text.base,
+		tr::lng_error_start_minimized_passcoded.base,
+		tr::lng_proxy_unsupported.base,
+		tr::lng_intro_about.base,
+		tr::lng_intro_qr_title.base,
+		tr::lng_intro_qr_step1.base,
+		tr::lng_bad_photo.base,
+		tr::lng_bad_video.base,
+		tr::lng_update_telegram.base,
+		tr::lng_sure_save_language.base,
+		tr::lng_settings_auto_start.base,
+		tr::lng_settings_auto_start_disabled_uwp.base,
+		tr::lng_settings_add_sendto.base,
+		tr::lng_settings_passcode_lock_app.base,
+		tr::lng_settings_use_winhello_about.base,
+		tr::lng_settings_use_touchid_about.base,
+		tr::lng_settings_use_applewatch_about.base,
+		tr::lng_settings_use_systempwd_about.base,
+		tr::lng_theme_no_desktop.base,
+		tr::lng_download_path_default_radio.base,
+		tr::lng_local_storage_device_telegram.base,
+		tr::lng_local_storage_device_usage.base,
+		tr::lng_passcode_about.base,
+		tr::lng_passcode_about2.base,
+		tr::lng_passcode_about3.base,
+		tr::lng_passcode_winhello_unlock.base,
+		tr::lng_passcode_unlock_about.base,
+		tr::lng_logout_set_passcode_about.base,
+		tr::lng_settings_passkeys_unsigned_error.base,
+		tr::lng_sessions_about_apps.base,
+		tr::lng_change_phone_error.base,
+		tr::lng_bot_share_location_unavailable.base,
+		tr::lng_bot_no_scan_qr.base,
+		tr::lng_open_link_unsupported.base,
+		tr::lng_new_version_wrap.base,
+		tr::lng_theme_editor_need_unlock.base,
+		tr::lng_no_mic_permission.base,
+		tr::lng_export_progress.base,
+		tr::lng_language_not_ready_about.base,
+		tr::lng_outdated_soon.base,
+		tr::lng_outdated_now.base,
+		tr::lng_screen_reader_bar_text.base,
+		tr::lng_screen_reader_confirm_text.base,
+		tr::lng_wallet_protection_open_warning_lock.base,
+		tr::lng_wallet_protection_create_about.base,
+		tr::lng_wallet_protection_retained.base,
+		tr::lng_wallet_protection_hardware_unavailable.base,
+		tr::lng_mac_menu_show.base,
+	};
+	for (const auto candidate : keys) {
+		if (candidate == key) {
+			return true;
+		}
+	}
+	return false;
+}
+
+[[nodiscard]] QString NormalizeAeroGramValue(ushort key, QString value) {
+	value.replace(u"Telegram Desktop"_q, u"AeroGram Desktop"_q);
+	if (IsAeroGramClientKey(key)) {
+		value.replace(u"Telegram"_q, u"AeroGram"_q);
+		value.replace(u"Телеграм"_q, u"AeroGram"_q);
+	}
+	return value;
+}
+
+} // namespace
+
 void Instance::applyValue(const QByteArray &key, const QByteArray &value) {
 	_nonDefaultValues[key] = value;
 	ParseKeyValue(key, value, [&](ushort key, QString &&value) {
+		value = NormalizeAeroGramValue(key, std::move(value));
 		_nonDefaultSet[key] = 1;
 		if (!_derived) {
 			_values[key] = std::move(value);
