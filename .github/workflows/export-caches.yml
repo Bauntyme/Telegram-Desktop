@@ -37,10 +37,10 @@ jobs:
           if not "${{ steps.tp.outputs.cache-hit }}"=="true" exit /b 1
           if not "${{ steps.final.outputs.cache-hit }}"=="true" exit /b 1
           cd /d %userprofile%\TBuild
-          "C:\Program Files\7-Zip\7z.exe" a -t7z -mx3 -mmt=on %userprofile%\TBuild\tp-v2.7z ThirdParty
-          if errorlevel 1 exit /b 1
-          "C:\Program Files\7-Zip\7z.exe" a -t7z -mx3 -mmt=on %userprofile%\TBuild\final-v2.7z Libraries
-          if errorlevel 1 exit /b 1
+          "C:\Program Files\7-Zip\7z.exe" a -t7z -mx3 -mmt=on -snl -xr!*mtab %userprofile%\TBuild\tp-v2.7z ThirdParty
+          if errorlevel 2 exit /b 1
+          "C:\Program Files\7-Zip\7z.exe" a -t7z -mx3 -mmt=on -snl %userprofile%\TBuild\final-v2.7z Libraries
+          if errorlevel 2 exit /b 1
 
       - name: Upload ThirdParty Archive
         uses: actions/upload-artifact@v4
