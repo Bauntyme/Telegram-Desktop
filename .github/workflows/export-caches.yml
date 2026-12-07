@@ -2,6 +2,11 @@ name: Export Build Caches
 
 on:
   workflow_dispatch:
+    inputs:
+      only_tp:
+        description: Only export ThirdParty cache
+        required: false
+        default: 'true'
 
 permissions:
   contents: read
@@ -52,11 +57,12 @@ jobs:
             echo "ThirdParty directory is empty!"
             exit 1
           fi
-          ls -la "$src_u" | head -n 30
+          rm -f "$src_u/msys64/etc/mtab" || true
+          ls -la "$src_u"
           if command -v zstd >/dev/null 2>&1; then
-            /c/Windows/System32/tar.exe -C "$src" -cf - . | zstd -T0 -3 -q -o "$out_u"
+            /c/Windows/System32/tar.exe -C "$src" --exclude="msys64/etc/mtab" -cf - . | zstd -T0 -3 -q -o "$out_u"
           else
-            /c/Windows/System32/tar.exe -C "$src" --zstd -cf "$out_w" .
+            /c/Windows/System32/tar.exe -C "$src" --exclude="msys64/etc/mtab" --zstd -cf "$out_w" .
           fi
           ls -lh "$out_u"
 
@@ -70,6 +76,7 @@ jobs:
 
   export-libs:
     name: Export Libraries Cache
+    if: ${{ inputs.only_tp != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -109,7 +116,7 @@ jobs:
             echo "Libraries\\win64 directory is empty!"
             exit 1
           fi
-          ls -la "$src_u" | head -n 30
+          ls -la "$src_u"
           if command -v zstd >/dev/null 2>&1; then
             /c/Windows/System32/tar.exe -C "$src" -cf - . | zstd -T0 -3 -q -o "$out_u"
           else
