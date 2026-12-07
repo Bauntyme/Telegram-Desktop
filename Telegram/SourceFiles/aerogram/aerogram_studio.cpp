@@ -75,11 +75,22 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QPointer>
+#include <QtCore/QProcess>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QTimer>
+#include <QtCore/QUrl>
 #include <QtGui/QImage>
 #include <QtGui/QPixmapCache>
+#include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QNetworkReply>
+#include <QtNetwork/QNetworkRequest>
+
+#include <array>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#pragma comment(lib, "Dnsapi.lib")
 #endif // Q_OS_WIN
 
 namespace AeroGram {
@@ -138,6 +149,7 @@ struct StudioState {
 	bool hdCallQuality = true;
 	bool lowMemoryMode = false;
 	QString pinHash;
+	QString dismissedUpdateTag;
 	base::flat_set<uint64> hiddenPeers;
 };
 
@@ -220,6 +232,7 @@ void EnsureLoaded() {
 	s.hdCallQuality = obj.value(u"hdCallQuality"_q).toBool(true);
 	s.lowMemoryMode = obj.value(u"lowMemoryMode"_q).toBool(false);
 	s.pinHash = obj.value(u"pinHash"_q).toString();
+	s.dismissedUpdateTag = obj.value(u"dismissedUpdateTag"_q).toString();
 	const auto arr = obj.value(u"hiddenPeers"_q).toArray();
 	for (const auto &v : arr) {
 		bool ok = false;
@@ -261,6 +274,7 @@ void SaveConfig() {
 	obj.insert(u"hdCallQuality"_q, s.hdCallQuality);
 	obj.insert(u"lowMemoryMode"_q, s.lowMemoryMode);
 	obj.insert(u"pinHash"_q, s.pinHash);
+	obj.insert(u"dismissedUpdateTag"_q, s.dismissedUpdateTag);
 	obj.insert(u"hiddenPeers"_q, arr);
 	QFile f(ConfigPath());
 	if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -1217,6 +1231,28 @@ void BuildStudioBox(
 
 	Settings::AddButtonWithLabel(
 		content,
+		rpl::single(u"AeroGram Yangilanishi"_q),
+		rpl::single(u"v%1 (Tekshirish)"_q.arg(
+			QLatin1String(Updates::kAeroReleaseVersion))),
+		st::settingsButton,
+		{ &st::menuIconDownload }
+	)->setClickedCallback([=] {
+		controller->showToast(u"Yangilanish tekshirilmoqda..."_q);
+		Updates::CheckNow([=](bool available) {
+			if (available) {
+				Updates::ShowUpdateBox(controller);
+			} else {
+				const auto info = Updates::Current();
+				controller->showToast(info.checked
+					? u"Sizda eng so‘nggi AeroGram v%1 o‘rnatilgan"_q
+						.arg(QLatin1String(Updates::kAeroReleaseVersion))
+					: u"Yangilanish serveriga ulanib bo‘lmadi"_q);
+			}
+		});
+	});
+
+	Settings::AddButtonWithLabel(
+		content,
 		rpl::single(u"AeroGram Rasmiy Sayt"_q),
 		rpl::single(u"aerogram.website"_q),
 		st::settingsButton,
@@ -1485,6 +1521,7 @@ void ResetAllSettings() {
 	s.showSecondsInTime = false;
 	s.hdCallQuality = true;
 	s.lowMemoryMode = false;
+	s.dismissedUpdateTag.clear();
 	SaveConfig();
 	tgcalls::SetAeroHdCallBoost(true);
 	QPixmapCache::setCacheLimit(DefaultPixmapCacheLimitKb());
@@ -2231,5 +2268,371 @@ void ShowSetPinBox(
 }
 
 } // namespace Vault
+
+namespace Updates {
+namespace {
+
+struct UpdateData {
+	bool started = false;
+	ReleaseInfo info;
+	rpl::event_stream<> changed;
+	std::vector<Fn<void(bool)>> pendingCallbacks;
+};
+
+UpdateData &Data() {
+	static UpdateData d;
+	return d;
+}
+
+QNetworkAccessManager *Network() {
+	static auto *manager = new QNetworkAccessManager();
+	return manager;
+}
+
+[[nodiscard]] std::array<int, 3> ParseVersion(const QString &raw) {
+	auto clean = raw.trimmed();
+	if (clean.startsWith(u'v') || clean.startsWith(u'V')) {
+		clean = clean.mid(1);
+	}
+	const auto dash = clean.indexOf(u'-');
+	if (dash >= 0) {
+		clean = clean.left(dash);
+	}
+	const auto parts = clean.split(u'.');
+	return {
+		parts.size() > 0 ? parts[0].toInt() : 0,
+		parts.size() > 1 ? parts[1].toInt() : 0,
+		parts.size() > 2 ? parts[2].toInt() : 0,
+	};
+}
+
+[[nodiscard]] bool IsNewerVersion(const QString &remoteTag) {
+	return ParseVersion(remoteTag)
+		> ParseVersion(QLatin1String(kAeroReleaseVersion));
+}
+
+[[nodiscard]] QString FormatSizeMb(qint64 bytes) {
+	if (bytes <= 0) {
+		return QString();
+	}
+	return u"%1 MB"_q.arg(double(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+}
+
+void NotifyWaiters(bool available) {
+	auto cbs = std::move(Data().pendingCallbacks);
+	Data().pendingCallbacks.clear();
+	for (const auto &cb : cbs) {
+		if (cb) {
+			cb(available);
+		}
+	}
+}
+
+} // namespace
+
+void Start() {
+	auto &d = Data();
+	if (d.started) {
+		return;
+	}
+	d.started = true;
+	QTimer::singleShot(3500, Network(), [] {
+		CheckNow(nullptr);
+	});
+}
+
+void CheckNow(Fn<void(bool available)> onDone) {
+	auto &d = Data();
+	if (onDone) {
+		d.pendingCallbacks.push_back(std::move(onDone));
+	}
+	if (d.info.checking) {
+		return;
+	}
+	d.info.checking = true;
+
+	QNetworkRequest req(QUrl(
+		u"https://api.github.com/repos/Bauntyme/AeroGram/releases/latest"_q));
+	req.setAttribute(
+		QNetworkRequest::RedirectPolicyAttribute,
+		QNetworkRequest::NoLessSafeRedirectPolicy);
+	req.setTransferTimeout(15000);
+	req.setHeader(
+		QNetworkRequest::UserAgentHeader,
+		u"AeroGram-Desktop/%1"_q.arg(QLatin1String(kAeroReleaseVersion)));
+	req.setRawHeader("Accept", "application/vnd.github+json");
+
+	auto *reply = Network()->get(req);
+	QObject::connect(reply, &QNetworkReply::finished, Network(), [reply] {
+		reply->deleteLater();
+		auto &d = Data();
+		d.info.checking = false;
+
+		if (reply->error() != QNetworkReply::NoError) {
+			NotifyWaiters(d.info.available);
+			return;
+		}
+		const auto doc = QJsonDocument::fromJson(reply->readAll());
+		if (!doc.isObject()) {
+			NotifyWaiters(d.info.available);
+			return;
+		}
+		const auto obj = doc.object();
+		const auto tag = obj.value(u"tag_name"_q).toString().trimmed();
+		const auto htmlUrl = obj.value(u"html_url"_q).toString().trimmed();
+		const auto notes = obj.value(u"body"_q).toString().trimmed();
+
+		QString setupUrl;
+		qint64 setupSize = 0;
+		QString fallbackUrl;
+		qint64 fallbackSize = 0;
+		const auto assets = obj.value(u"assets"_q).toArray();
+		for (const auto &item : assets) {
+			const auto a = item.toObject();
+			const auto name = a.value(u"name"_q).toString();
+			const auto url = a.value(u"browser_download_url"_q).toString();
+			const auto sz = qint64(a.value(u"size"_q).toDouble(0));
+			if (url.isEmpty()) {
+				continue;
+			}
+			if (name.endsWith(u".exe"_q, Qt::CaseInsensitive)) {
+				if (setupUrl.isEmpty()
+					|| name.contains(u"Setup"_q, Qt::CaseInsensitive)) {
+					setupUrl = url;
+					setupSize = sz;
+				}
+			} else if (name.endsWith(u".zip"_q, Qt::CaseInsensitive)
+				&& (name.contains(u"Desktop"_q, Qt::CaseInsensitive)
+					|| name.contains(u"win"_q, Qt::CaseInsensitive))) {
+				fallbackUrl = url;
+				fallbackSize = sz;
+			}
+		}
+
+		const auto chosenUrl = !setupUrl.isEmpty() ? setupUrl : fallbackUrl;
+		const auto chosenSize = !setupUrl.isEmpty() ? setupSize : fallbackSize;
+
+		EnsureLoaded();
+		d.info.checked = true;
+		d.info.tag = tag;
+		d.info.notes = notes;
+		d.info.downloadUrl = chosenUrl;
+		d.info.htmlUrl = htmlUrl.isEmpty()
+			? u"https://github.com/Bauntyme/AeroGram/releases/latest"_q
+			: htmlUrl;
+		d.info.sizeBytes = chosenSize;
+		d.info.available = !tag.isEmpty()
+			&& !chosenUrl.isEmpty()
+			&& IsNewerVersion(tag);
+		d.info.dismissed = d.info.available
+			&& !State().dismissedUpdateTag.isEmpty()
+			&& (State().dismissedUpdateTag == tag);
+
+		d.changed.fire({});
+		NotifyWaiters(d.info.available);
+	});
+}
+
+ReleaseInfo Current() {
+	return Data().info;
+}
+
+void DismissCurrent() {
+	auto &d = Data();
+	if (!d.info.tag.isEmpty()) {
+		EnsureLoaded();
+		State().dismissedUpdateTag = d.info.tag;
+		SaveConfig();
+		d.info.dismissed = true;
+	}
+	d.changed.fire({});
+}
+
+rpl::producer<> Changed() {
+	return Data().changed.events();
+}
+
+void ShowUpdateBox(not_null<Window::SessionController*> controller) {
+	const auto info = Current();
+	if (!info.available) {
+		return;
+	}
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"AeroGram %1 mavjud"_q.arg(info.tag)));
+		box->setWidth(st::boxWidth);
+		box->addTopButton(st::boxTitleClose, [=] {
+			box->closeBox();
+		});
+
+		const auto sizeText = FormatSizeMb(info.sizeBytes);
+		auto header = u"Yangi versiya chiqdi: v%1 → %2"_q
+			.arg(QLatin1String(kAeroReleaseVersion))
+			.arg(info.tag);
+		if (!sizeText.isEmpty()) {
+			header += u" (%1)"_q.arg(sizeText);
+		}
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			header,
+			st::boxLabel));
+
+		auto cleanNotes = info.notes;
+		cleanNotes.replace(u"\r\n"_q, u"\n"_q);
+		if (cleanNotes.size() > 600) {
+			cleanNotes = cleanNotes.left(597).trimmed() + u"..."_q;
+		}
+		if (!cleanNotes.isEmpty()) {
+			Ui::AddSkip(box->verticalLayout());
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box,
+				cleanNotes,
+				st::boxDividerLabel));
+		}
+
+		Ui::AddSkip(box->verticalLayout());
+		const auto statusLabel = box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			u"Yuklab olish ixtiyoriy — xohlasangiz hozir yangilang yoki X / Keyinroq orqali yoping."_q,
+			st::boxLabel));
+
+		struct DlState {
+			bool busy = false;
+			QPointer<QNetworkReply> reply;
+			std::shared_ptr<QFile> file;
+			QString destPath;
+			rpl::variable<QString> btnText = u"Yuklab olish"_q;
+		};
+		const auto dl = box->lifetime().make_state<DlState>();
+		box->lifetime().add([dl] {
+			if (dl->reply) {
+				QObject::disconnect(dl->reply, nullptr, nullptr, nullptr);
+				dl->reply->abort();
+				dl->reply->deleteLater();
+				dl->reply = nullptr;
+			}
+			if (dl->file && dl->file->isOpen()) {
+				dl->file->close();
+				if (!dl->destPath.isEmpty()) {
+					QFile::remove(dl->destPath);
+				}
+			}
+		});
+
+		const auto weakBox = base::make_weak(box);
+		box->addButton(dl->btnText.value(), [=] {
+			if (dl->busy) {
+				return;
+			}
+			if (!info.downloadUrl.endsWith(u".exe"_q, Qt::CaseInsensitive)) {
+				File::OpenUrl(info.htmlUrl);
+				if (const auto strong = weakBox.get()) {
+					strong->closeBox();
+				}
+				return;
+			}
+			dl->busy = true;
+			dl->btnText = u"Yuklanmoqda..."_q;
+			statusLabel->setText(u"Serverga ulanmoqda..."_q);
+
+			QString safeTag;
+			for (const auto ch : info.tag) {
+				if (ch.isLetterOrNumber() || ch == u'.' || ch == u'_' || ch == u'-') {
+					safeTag += ch;
+				}
+			}
+			if (safeTag.isEmpty()) {
+				safeTag = u"latest"_q;
+			}
+			const auto destPath = QStandardPaths::writableLocation(
+				QStandardPaths::TempLocation)
+				+ u"/AeroGram-Setup-%1.exe"_q.arg(safeTag);
+			dl->destPath = destPath;
+			auto file = std::make_shared<QFile>(destPath);
+			dl->file = file;
+			if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+				dl->busy = false;
+				dl->file = nullptr;
+				dl->btnText = u"Brauzerda ochish"_q;
+				statusLabel->setText(u"Vaqtinchalik fayl ochilmadi."_q);
+				File::OpenUrl(info.htmlUrl);
+				return;
+			}
+
+			QNetworkRequest req((QUrl(info.downloadUrl)));
+			req.setAttribute(
+				QNetworkRequest::RedirectPolicyAttribute,
+				QNetworkRequest::NoLessSafeRedirectPolicy);
+			req.setTransferTimeout(60000);
+			req.setHeader(
+				QNetworkRequest::UserAgentHeader,
+				u"AeroGram-Desktop/%1"_q.arg(QLatin1String(kAeroReleaseVersion)));
+
+			auto *reply = Network()->get(req);
+			dl->reply = reply;
+
+			QObject::connect(reply, &QNetworkReply::readyRead, statusLabel, [reply, file] {
+				if (file->isOpen()) {
+					file->write(reply->readAll());
+				}
+			});
+			QObject::connect(
+				reply,
+				&QNetworkReply::downloadProgress,
+				statusLabel,
+				[statusLabel, dl](qint64 got, qint64 total) {
+					const auto gotMb = double(got) / (1024.0 * 1024.0);
+					if (total > 0) {
+						const auto pct = int((got * 100) / total);
+						const auto totMb = double(total) / (1024.0 * 1024.0);
+						dl->btnText = u"Yuklanmoqda %1%"_q.arg(pct);
+						statusLabel->setText(u"Yuklanmoqda: %1% (%2 / %3 MB)"_q
+							.arg(pct)
+							.arg(gotMb, 0, 'f', 1)
+							.arg(totMb, 0, 'f', 1));
+					} else {
+						statusLabel->setText(u"Yuklanmoqda: %1 MB"_q
+							.arg(gotMb, 0, 'f', 1));
+					}
+				});
+			QObject::connect(
+				reply,
+				&QNetworkReply::finished,
+				statusLabel,
+				[reply, file, destPath, statusLabel, dl, weakBox, info] {
+					reply->deleteLater();
+					dl->reply = nullptr;
+					if (file->isOpen()) {
+						file->write(reply->readAll());
+						file->flush();
+						file->close();
+					}
+					if (reply->error() != QNetworkReply::NoError
+						|| QFileInfo(destPath).size() < 1024 * 1024) {
+						QFile::remove(destPath);
+						dl->busy = false;
+						dl->btnText = u"Saytdan ochish"_q;
+						statusLabel->setText(u"Yuklashda xatolik — brauzerdan yuklab olishingiz mumkin."_q);
+						File::OpenUrl(info.htmlUrl);
+						return;
+					}
+					dl->busy = false;
+					dl->file = nullptr;
+					dl->btnText = u"O‘rnatish"_q;
+					statusLabel->setText(u"Tayyor! O‘rnatuvchi ishga tushirilmoqda..."_q);
+					const auto execPath = dl->destPath;
+					dl->destPath.clear();
+					QProcess::startDetached(execPath, {});
+					if (const auto strong = weakBox.get()) {
+						strong->closeBox();
+					}
+				});
+		});
+		box->addLeftButton(rpl::single(u"Keyinroq"_q), [=] {
+			box->closeBox();
+		});
+	}));
+}
+
+} // namespace Updates
 
 } // namespace AeroGram

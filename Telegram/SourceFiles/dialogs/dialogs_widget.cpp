@@ -89,6 +89,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/fade_wrap.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/color_contrast.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
@@ -139,6 +140,50 @@ public:
 		return QAccessible::NoRole;
 	}
 };
+
+class UpdateDismissButton final : public Ui::RippleButton {
+public:
+	explicit UpdateDismissButton(not_null<QWidget*> parent);
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	QImage prepareRippleMask() const override;
+};
+
+UpdateDismissButton::UpdateDismissButton(not_null<QWidget*> parent)
+: Ui::RippleButton(parent, st::defaultRippleAnimation) {
+	resize(28, 28);
+	setCursor(style::cur_pointer);
+	setAccessibleName(u"Yopish"_q);
+	setToolTip(u"Yopish"_q);
+}
+
+void UpdateDismissButton::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
+	const auto lightBg = Ui::IsLightBackground(st::dialogsBg->c);
+	const auto fg = lightBg
+		? QColor(255, 255, 255, isOver() ? 255 : 195)
+		: (isOver() ? st::dialogsNameFg->c : st::dialogsDateFg->c);
+	if (isOver()) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(anim::with_alpha(fg, .16));
+		p.drawEllipse(rect().marginsRemoved({ 2, 2, 2, 2 }));
+	}
+	paintRipple(p, 0, 0);
+	auto pen = QPen(fg);
+	pen.setWidthF(style::ConvertFloatScale(1.7));
+	pen.setCapStyle(Qt::RoundCap);
+	p.setPen(pen);
+	const auto c = QPointF(rect().center()) + QPointF(0.5, 0.5);
+	const auto d = 4.5;
+	p.drawLine(QPointF(c.x() - d, c.y() - d), QPointF(c.x() + d, c.y() + d));
+	p.drawLine(QPointF(c.x() - d, c.y() + d), QPointF(c.x() + d, c.y() - d));
+}
+
+QImage UpdateDismissButton::prepareRippleMask() const {
+	return Ui::RippleAnimation::EllipseMask(size());
+}
 
 [[nodiscard]] bool RedirectTextToSearch(const QString &text) {
 	for (const auto &ch : text) {
@@ -492,6 +537,14 @@ Widget::Widget(
 			checker.isLatest(),
 			checker.failed(),
 			checker.ready()
+		) | rpl::on_next([=] {
+			checkUpdateStatus();
+		}, lifetime());
+	} else {
+		AeroGram::Updates::Start();
+		rpl::merge(
+			rpl::single(rpl::empty),
+			AeroGram::Updates::Changed()
 		) | rpl::on_next([=] {
 			checkUpdateStatus();
 		}, lifetime());
@@ -2745,9 +2798,47 @@ QPixmap Widget::grabForFolderSlideAnimation() {
 }
 
 void Widget::checkUpdateStatus() {
-	Expects(!Core::UpdaterDisabled());
-
 	if (_layout == Layout::Child) {
+		return;
+	}
+
+	if (Core::UpdaterDisabled()) {
+		const auto info = AeroGram::Updates::Current();
+		if (info.available && !info.dismissed) {
+			const auto label = u"Yangilash %1"_q.arg(info.tag);
+			if (!_updateTelegram) {
+				_updateTelegram.create(
+					this,
+					label,
+					st::dialogsUpdateButton,
+					st::dialogsInstallUpdate,
+					st::dialogsInstallUpdateOver,
+					true);
+				_aeroUpdateDismiss = object_ptr<UpdateDismissButton>(
+					_updateTelegram.data());
+				_aeroUpdateDismiss->setClickedCallback([] {
+					AeroGram::Updates::DismissCurrent();
+				});
+				_aeroUpdateDismiss->show();
+				_updateTelegram->show();
+				const auto ctrl = controller();
+				_updateTelegram->setClickedCallback([ctrl] {
+					AeroGram::Updates::ShowUpdateBox(ctrl);
+				});
+				if (_connecting) {
+					_connecting->raise();
+				}
+			} else {
+				_updateTelegram->setText(label);
+			}
+		} else {
+			if (!_updateTelegram) {
+				return;
+			}
+			_aeroUpdateDismiss.destroy();
+			_updateTelegram.destroy();
+		}
+		updateControlsGeometry();
 		return;
 	}
 
@@ -4916,6 +5007,14 @@ void Widget::updateControlsGeometry() {
 		}
 	};
 	putBottomButton(_updateTelegram);
+	if (_updateTelegram && _aeroUpdateDismiss) {
+		_aeroUpdateDismiss->setVisible(barw >= st::columnMinimalWidthLeft);
+		_aeroUpdateDismiss->moveToLeft(
+			barw - _aeroUpdateDismiss->width() - 8,
+			(_updateTelegram->height() - _aeroUpdateDismiss->height()) / 2,
+			barw);
+		_aeroUpdateDismiss->raise();
+	}
 	putBottomButton(_downloadBar);
 	putBottomButton(_loadMoreChats);
 	if (_connecting) {

@@ -145,4 +145,29 @@ void ShowSetPinBox(
 
 } // namespace Vault
 
+namespace Updates {
+
+inline constexpr auto kAeroReleaseVersion = "1.5.1";
+
+struct ReleaseInfo {
+	bool checked = false;
+	bool checking = false;
+	bool available = false;
+	bool dismissed = false;
+	QString tag;
+	QString notes;
+	QString downloadUrl;
+	QString htmlUrl;
+	qint64 sizeBytes = 0;
+};
+
+void Start();
+void CheckNow(Fn<void(bool available)> onDone = nullptr);
+[[nodiscard]] ReleaseInfo Current();
+void DismissCurrent();
+[[nodiscard]] rpl::producer<> Changed();
+void ShowUpdateBox(not_null<Window::SessionController*> controller);
+
+} // namespace Updates
+
 } // namespace AeroGram

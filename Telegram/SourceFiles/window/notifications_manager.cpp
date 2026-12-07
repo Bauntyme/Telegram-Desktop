@@ -1835,7 +1835,7 @@ void NativeManager::doShowNotification(NotificationFields &&fields) {
 
 	// #TODO optimize
 	auto userpicView = isVaultHidden
-		? PeerData::UserpicView()
+		? Ui::PeerUserpicView()
 		: item->history()->peer->createUserpicView();
 	const auto owner = &item->history()->owner();
 	const auto withSound = fields.soundId
