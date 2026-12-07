@@ -1,57 +1,126 @@
-name: Export Stage 1-3 Caches for Local Build
+name: Export Build Caches
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CACHE_HASH: 4a25ba104459fdea83c960123f64a49a1c264fd0ffee9f2555226f9a64b905f7
+
 jobs:
-  export-caches:
-    name: Export ThirdParty & Final Libraries Caches
+  export-tp:
+    name: Export ThirdParty Cache
     runs-on: windows-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: cmd
     steps:
       - name: Prepare directories
-        shell: cmd
         run: |
-          mkdir %userprofile%\TBuild\Libraries\win64
-          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          if not exist "%GITHUB_WORKSPACE%" mkdir "%GITHUB_WORKSPACE%"
+          mkdir "%userprofile%\TBuild\ThirdParty"
+          mklink /d "%GITHUB_WORKSPACE%\TBuild" "%userprofile%\TBuild"
           echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
-          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
 
       - name: Restore ThirdParty Cache
-        id: tp
+        id: tp-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.TBUILD }}\ThirdParty
-          key: aerogram-win64-tp-v2-4a25ba104459fdea83c960123f64a49a1c264fd0ffee9f2555226f9a64b905f7
+          key: aerogram-win64-tp-v2-${{ env.CACHE_HASH }}
 
-      - name: Restore Final Libraries Cache
-        id: final
+      - name: Fail if cache missed
+        if: steps.tp-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          echo "ThirdParty cache miss!"
+          exit 1
+
+      - name: Pack ThirdParty Cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$USERPROFILE\\TBuild\\ThirdParty"
+          src_u="$(cygpath -u "$src")"
+          out_u="$RUNNER_TEMP/thirdparty.tar.zst"
+          out_w="$(cygpath -w "$out_u")"
+          if [ -z "$(ls -A "$src_u")" ]; then
+            echo "ThirdParty directory is empty!"
+            exit 1
+          fi
+          ls -la "$src_u" | head -n 30
+          if command -v zstd >/dev/null 2>&1; then
+            /c/Windows/System32/tar.exe -C "$src" -cf - . | zstd -T0 -3 -q -o "$out_u"
+          else
+            /c/Windows/System32/tar.exe -C "$src" --zstd -cf "$out_w" .
+          fi
+          ls -lh "$out_u"
+
+      - name: Upload ThirdParty artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aerogram-cache-thirdparty
+          path: ${{ runner.temp }}/thirdparty.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  export-libs:
+    name: Export Libraries Cache
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - name: Prepare directories
+        run: |
+          if not exist "%GITHUB_WORKSPACE%" mkdir "%GITHUB_WORKSPACE%"
+          mkdir "%userprofile%\TBuild\Libraries\win64"
+          mklink /d "%GITHUB_WORKSPACE%\TBuild" "%userprofile%\TBuild"
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Restore Libraries Cache
+        id: final-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LibrariesPath }}
-          key: aerogram-win64-final-v2-4a25ba104459fdea83c960123f64a49a1c264fd0ffee9f2555226f9a64b905f7
+          key: aerogram-win64-final-v2-${{ env.CACHE_HASH }}
 
-      - name: Pack restored caches with 7z
-        shell: cmd
+      - name: Fail if cache missed
+        if: steps.final-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          if not "${{ steps.tp.outputs.cache-hit }}"=="true" exit /b 1
-          if not "${{ steps.final.outputs.cache-hit }}"=="true" exit /b 1
-          cd /d %userprofile%\TBuild
-          "C:\Program Files\7-Zip\7z.exe" a -t7z -mx3 -mmt=on -snl -xr!*mtab %userprofile%\TBuild\tp-v2.7z ThirdParty
-          if errorlevel 2 exit /b 1
-          "C:\Program Files\7-Zip\7z.exe" a -t7z -mx3 -mmt=on -snl %userprofile%\TBuild\final-v2.7z Libraries
-          if errorlevel 2 exit /b 1
+          echo "Final libraries cache miss!"
+          exit 1
 
-      - name: Upload ThirdParty Archive
+      - name: Pack Libraries Cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$USERPROFILE\\TBuild\\Libraries\\win64"
+          src_u="$(cygpath -u "$src")"
+          out_u="$RUNNER_TEMP/libs-win64.tar.zst"
+          out_w="$(cygpath -w "$out_u")"
+          if [ -z "$(ls -A "$src_u")" ]; then
+            echo "Libraries\\win64 directory is empty!"
+            exit 1
+          fi
+          ls -la "$src_u" | head -n 30
+          if command -v zstd >/dev/null 2>&1; then
+            /c/Windows/System32/tar.exe -C "$src" -cf - . | zstd -T0 -3 -q -o "$out_u"
+          else
+            /c/Windows/System32/tar.exe -C "$src" --zstd -cf "$out_w" .
+          fi
+          ls -lh "$out_u"
+
+      - name: Upload Libraries artifact
         uses: actions/upload-artifact@v4
         with:
-          name: aerogram-cache-tp-v2
-          path: ${{ env.TBUILD }}\tp-v2.7z
-          retention-days: 3
-
-      - name: Upload Final Libraries Archive
-        uses: actions/upload-artifact@v4
-        with:
-          name: aerogram-cache-final-v2
-          path: ${{ env.TBUILD }}\final-v2.7z
-          retention-days: 3
+          name: aerogram-cache-libs-win64
+          path: ${{ runner.temp }}/libs-win64.tar.zst
+          retention-days: 1
+          compression-level: 0
