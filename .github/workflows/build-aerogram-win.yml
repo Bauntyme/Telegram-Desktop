@@ -30,6 +30,9 @@ jobs:
     name: Stage 1 - ThirdParty & Codecs
     runs-on: windows-latest
     timeout-minutes: 360
+    outputs:
+      has-seed: ${{ steps.seed-final.outputs.cache-matched-key != '' }}
+      final-hit: ${{ steps.final-cache.outputs.cache-hit == 'true' }}
     steps:
       - name: Prepare directories
         run: |
@@ -80,8 +83,18 @@ jobs:
           key: aerogram-win64-base-v2-${{ env.CACHE_KEY }}
           lookup-only: true
 
+      - name: Check Seed Final Cache
+        id: seed-final
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: aerogram-win64-final-v2-seed
+          restore-keys: aerogram-win64-final-v2-
+          lookup-only: true
+
       - name: Clean up preinstalled software
-        if: steps.final-cache.outputs.cache-hit != 'true' && (steps.tp-cache.outputs.cache-hit != 'true' || steps.base-cache.outputs.cache-hit != 'true')
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.seed-final.outputs.cache-matched-key == '' && (steps.tp-cache.outputs.cache-hit != 'true' || steps.base-cache.outputs.cache-hit != 'true')
         shell: pwsh
         run: |
           $before = (Get-PSDrive C).Free / 1GB
@@ -95,48 +108,48 @@ jobs:
           exit 0
 
       - name: Init submodules if building Stage 1
-        if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.seed-final.outputs.cache-matched-key == '' && steps.base-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           cd "$TBUILD/Telegram-Desktop"
           git submodule update --init --depth=1 --recursive
 
       - name: Restore ThirdParty Cache
-        if: steps.final-cache.outputs.cache-hit != 'true' && steps.tp-cache.outputs.cache-hit == 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.seed-final.outputs.cache-matched-key == '' && steps.tp-cache.outputs.cache-hit == 'true' && steps.base-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.TBUILD }}\ThirdParty
           key: aerogram-win64-tp-v2-${{ env.CACHE_KEY }}
 
       - uses: Eden-CI/msvc-dev-cmd@master
-        if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.seed-final.outputs.cache-matched-key == '' && steps.base-cache.outputs.cache-hit != 'true'
         with:
           arch: x64
           sdk: ${{ env.SDK }}
           toolset: "14.44"
 
       - name: Configure NuGet sources
-        if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.seed-final.outputs.cache-matched-key == '' && steps.base-cache.outputs.cache-hit != 'true'
         run: |
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
           nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
 
       - name: Build Stage 1 (ThirdParty + Codecs + FFmpeg + ANGLE)
-        if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.seed-final.outputs.cache-matched-key == '' && steps.base-cache.outputs.cache-hit != 'true'
         run: |
           set CARGO_INCREMENTAL=0
           set SKIP_DUMPSYMS=1
           call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent patches msys64 python NuGet jom gyp rust lzma zlib mozjpeg openssl3 opus rnnoise gas-preprocessor dav1d openh264 libavif libwebp libjxl libvpx liblcms2 nv-codec-headers regex ffmpeg libheif openal-soft breakpad qt6_windows7 tg_angle
 
       - name: Save ThirdParty Cache
-        if: steps.final-cache.outputs.cache-hit != 'true' && steps.tp-cache.outputs.cache-hit != 'true'
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.seed-final.outputs.cache-matched-key == '' && steps.tp-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.TBUILD }}\ThirdParty
           key: aerogram-win64-tp-v2-${{ env.CACHE_KEY }}
 
       - name: Save Base Libs Cache
-        if: steps.final-cache.outputs.cache-hit != 'true' && steps.base-cache.outputs.cache-hit != 'true'
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.seed-final.outputs.cache-matched-key == '' && steps.base-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.LibrariesPath }}
@@ -145,6 +158,7 @@ jobs:
   prep-qt:
     name: Stage 2 - Qt 6.12.0 Release
     needs: prep-base
+    if: needs.prep-base.outputs.final-hit != 'true' && needs.prep-base.outputs.has-seed != 'true'
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
@@ -244,7 +258,8 @@ jobs:
 
   prep-final:
     name: Stage 3 - WebRTC, E2E, Rust & Prune
-    needs: prep-qt
+    needs: [prep-base, prep-qt]
+    if: ${{ !cancelled() && needs.prep-base.result == 'success' && needs.prep-base.outputs.final-hit != 'true' && (needs.prep-qt.result == 'success' || needs.prep-qt.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
@@ -279,6 +294,24 @@ jobs:
           key: aerogram-win64-final-v2-${{ env.CACHE_KEY }}
           lookup-only: true
 
+      - name: Check ThirdParty Cache
+        id: tp-cache
+        if: steps.final-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: aerogram-win64-tp-v2-${{ env.CACHE_KEY }}
+          lookup-only: true
+
+      - name: Check Qt Cache
+        id: qt-cache
+        if: steps.final-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: aerogram-win64-qt-v2-${{ env.CACHE_KEY }}
+          lookup-only: true
+
       - name: Clean up preinstalled software
         if: steps.final-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -298,19 +331,21 @@ jobs:
           cd "$TBUILD/Telegram-Desktop"
           git submodule update --init --depth=1 cmake
 
-      - name: Restore ThirdParty & Qt Caches
+      - name: Restore ThirdParty Cache
         if: steps.final-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.TBUILD }}\ThirdParty
           key: aerogram-win64-tp-v2-${{ env.CACHE_KEY }}
+          restore-keys: aerogram-win64-tp-v2-
 
-      - name: Restore Qt Cache
+      - name: Restore Qt or Seed Libraries Cache
         if: steps.final-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LibrariesPath }}
           key: aerogram-win64-qt-v2-${{ env.CACHE_KEY }}
+          restore-keys: aerogram-win64-final-v2-
 
       - uses: Eden-CI/msvc-dev-cmd@master
         if: steps.final-cache.outputs.cache-hit != 'true'
@@ -319,17 +354,35 @@ jobs:
           sdk: ${{ env.SDK }}
           toolset: "14.44"
 
-      - name: Build Stage 3 (tg_owt, tde2e, tlottie, wallet-engine, rust)
+      - name: Configure NuGet sources
+        if: steps.final-cache.outputs.cache-hit != 'true'
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: Build Stage 3 (incremental over seed or Qt cache)
         if: steps.final-cache.outputs.cache-hit != 'true'
         run: |
           set CARGO_INCREMENTAL=0
-          call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent tg_owt tde2e tlottie wallet-engine tdesktop_rust
+          set SKIP_DUMPSYMS=1
+          if "${{ steps.qt-cache.outputs.cache-hit }}"=="true" (
+            call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent tg_owt tde2e tlottie wallet-engine tinyasr tinylid tmath tmarkdown tdesktop_rust
+          ) else (
+            call %TBUILD%\Telegram-Desktop\Telegram\build\prepare\win.bat skip-debug silent
+          )
           if errorlevel 1 exit /b 1
 
       - name: Prune intermediate build files
         if: steps.final-cache.outputs.cache-hit != 'true'
         shell: bash
-        run: find "$LibrariesPath" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -name '*.prl' -o -path '*/Qt-6.12.0/*' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' ')' -type f ')' -o -empty ')' -delete
+        run: bash "$TBUILD/Telegram-Desktop/Telegram/build/prune_libraries.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -name '*.prl' -o -name '*.patch' -o -path '*/Qt-6.12.0/*' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o '(' '(' -path './tinyasr/*' -o -path './tinylid/*' ')' ! -path '*/target/*' ! -path '*/.git/*' ')'
+
+      - name: Save ThirdParty Cache
+        if: steps.final-cache.outputs.cache-hit != 'true' && steps.tp-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: aerogram-win64-tp-v2-${{ env.CACHE_KEY }}
 
       - name: Save Final Cache
         if: steps.final-cache.outputs.cache-hit != 'true'
@@ -349,7 +402,8 @@ jobs:
 
   build-aerogram:
     name: Build AeroGram Desktop Release EXE & Installer
-    needs: prep-final
+    needs: [prep-base, prep-qt, prep-final]
+    if: ${{ !cancelled() && needs.prep-base.result == 'success' && (needs.prep-qt.result == 'success' || needs.prep-qt.result == 'skipped') && (needs.prep-final.result == 'success' || needs.prep-final.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
