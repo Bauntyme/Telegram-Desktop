@@ -11,6 +11,10 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 class History;
 class HistoryItem;
 
+namespace Main {
+class Session;
+} // namespace Main
+
 namespace Window {
 class SessionController;
 } // namespace Window
@@ -24,6 +28,9 @@ void SetGhostBlurEnabled(bool enabled);
 
 [[nodiscard]] bool StealthModeEnabled();
 void SetStealthModeEnabled(bool enabled);
+
+[[nodiscard]] bool VaultSubtleNotify();
+void SetVaultSubtleNotify(bool enabled);
 
 [[nodiscard]] bool ScreenshotProtectionEnabled();
 void SetScreenshotProtectionEnabled(bool enabled);
@@ -104,10 +111,25 @@ void SaveItemToSavedMessages(
 
 namespace Vault {
 
+struct UnreadSummary {
+	int totalUnread = 0;
+	int unreadChats = 0;
+	QString latestSender;
+	uint64 latestPeerId = 0;
+};
+
 [[nodiscard]] bool HasPin();
 [[nodiscard]] bool MatchesPin(const QString &query);
 [[nodiscard]] bool IsHidden(uint64 peerId);
 [[nodiscard]] std::vector<uint64> HiddenPeerIds();
+
+[[nodiscard]] UnreadSummary CollectUnreadSummary(not_null<Main::Session*> session);
+[[nodiscard]] QString CompactUnreadText(
+	const UnreadSummary &summary,
+	bool stealth);
+[[nodiscard]] QString FormatNotificationSender(not_null<HistoryItem*> item);
+[[nodiscard]] rpl::producer<> Changed();
+void NotifyChanged();
 
 void ToggleHidden(
 	not_null<Window::SessionController*> controller,

@@ -663,6 +663,7 @@ Widget::Widget(
 	}
 
 	setupFrozenAccountBar();
+	setupAeroVaultBar();
 	setupTopBarSuggestions();
 #ifdef _DEBUG
 	setupTopBarSuggestionTestHotkeys();
@@ -1092,6 +1093,137 @@ void Widget::setupFrozenAccountBar() {
 		updateFrozenAccountBar();
 		updateControlsGeometry();
 	}, lifetime());
+}
+
+void Widget::setupAeroVaultBar() {
+	if (_layout != Layout::Main) {
+		return;
+	}
+	const auto refresh = [=] {
+		updateAeroVaultBar();
+	};
+	rpl::merge(
+		session().data().chatsListChanges() | rpl::to_empty,
+		session().changes().historyUpdates(
+			Data::HistoryUpdate::Flag::UnreadView
+			| Data::HistoryUpdate::Flag::MessageSent) | rpl::to_empty,
+		AeroGram::Vault::Changed()
+	) | rpl::on_next(refresh, lifetime());
+	updateAeroVaultBar();
+}
+
+void Widget::updateAeroVaultBar() {
+	const auto hidden = (_layout != Layout::Main)
+		|| _openedForum
+		|| _openedFolder
+		|| _openedCommunity
+		|| !_searchState.query.isEmpty();
+	const auto summary = hidden
+		? AeroGram::Vault::UnreadSummary()
+		: AeroGram::Vault::CollectUnreadSummary(&session());
+	if (summary.unreadChats <= 0) {
+		if (_aeroVaultBar) {
+			_aeroVaultBar = nullptr;
+			updateControlsGeometry();
+		}
+		return;
+	}
+	const auto stealth = AeroGram::Studio::StealthModeEnabled();
+	_aeroVaultBarText = AeroGram::Vault::CompactUnreadText(summary, stealth);
+	_aeroVaultBarUnread = summary.totalUnread;
+	_aeroVaultBarStealth = stealth;
+	const auto created = !_aeroVaultBar;
+	if (created) {
+		_aeroVaultBar = std::make_unique<Ui::AbstractButton>(this);
+		const auto button = _aeroVaultBar.get();
+		button->setFixedHeight(26);
+		button->setClickedCallback([=] {
+			AeroGram::Vault::ShowVaultBox(controller(), false);
+		});
+		button->paintRequest(
+		) | rpl::on_next([=] {
+			auto p = Painter(button);
+			const auto w = button->width();
+			const auto h = button->height();
+			p.fillRect(0, 0, w, h, st::dialogsBg);
+
+			auto hq = PainterHighQualityEnabler(p);
+			if (w <= (_narrowWidth + 8)) {
+				const auto badgeText = _aeroVaultBarStealth
+					? QString::fromUtf8("\xE2\x80\xA2")
+					: (_aeroVaultBarUnread > 99
+						? u"99+"_q
+						: QString::number(_aeroVaultBarUnread));
+				const auto badgeSize = 18;
+				const auto rect = QRect(
+					(w - badgeSize) / 2,
+					(h - badgeSize) / 2,
+					badgeSize,
+					badgeSize);
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::dialogsUnreadBg);
+				p.drawEllipse(rect);
+				p.setPen(st::dialogsUnreadFg);
+				p.setFont(st::dialogsUnreadFont);
+				p.drawText(rect, badgeText, style::al_center);
+				return;
+			}
+
+			const auto pill = QRect(8, 2, std::max(0, w - 16), h - 4);
+			p.setPen(Qt::NoPen);
+			p.setBrush((button->isOver() || button->isDown())
+				? st::dialogsBgOver
+				: st::windowBgOver);
+			p.drawRoundedRect(pill, 7, 7);
+
+			const auto dotSize = 6;
+			const auto dotX = pill.left() + 8;
+			const auto dotY = pill.top() + (pill.height() - dotSize) / 2;
+			p.setBrush(st::dialogsUnreadBg);
+			p.drawEllipse(dotX, dotY, dotSize, dotSize);
+
+			auto badgeWidth = 0;
+			QString countText;
+			if (!_aeroVaultBarStealth && _aeroVaultBarUnread > 0) {
+				countText = (_aeroVaultBarUnread > 99)
+					? u"99+"_q
+					: QString::number(_aeroVaultBarUnread);
+				badgeWidth = std::max(
+					16,
+					st::dialogsUnreadFont->width(countText) + 10);
+			}
+
+			const auto textLeft = dotX + dotSize + 7;
+			const auto textRight = pill.right() - (badgeWidth ? (badgeWidth + 14) : 8);
+			const auto textWidth = std::max(0, textRight - textLeft);
+			p.setPen(st::dialogsNameFg);
+			p.setFont(st::dialogsTextFont);
+			p.drawText(
+				textLeft,
+				pill.top() + (pill.height() - st::dialogsTextFont->height) / 2
+					+ st::dialogsTextFont->ascent,
+				st::dialogsTextFont->elided(_aeroVaultBarText, textWidth));
+
+			if (badgeWidth > 0) {
+				const auto badgeH = 16;
+				const auto badgeRect = QRect(
+					pill.right() - 6 - badgeWidth,
+					pill.top() + (pill.height() - badgeH) / 2,
+					badgeWidth,
+					badgeH);
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::dialogsUnreadBg);
+				p.drawRoundedRect(badgeRect, 8, 8);
+				p.setPen(st::dialogsUnreadFg);
+				p.setFont(st::dialogsUnreadFont);
+				p.drawText(badgeRect, countText, style::al_center);
+			}
+		}, button->lifetime());
+		button->show();
+		updateControlsGeometry();
+	} else {
+		_aeroVaultBar->update();
+	}
 }
 
 void Widget::setupTopBarSuggestions() {
@@ -2294,6 +2426,7 @@ void Widget::changeOpenedFolder(Data::Folder *folder, anim::type animated) {
 			storiesExplicitCollapse();
 		}
 		updateFrozenAccountBar();
+		updateAeroVaultBar();
 		updateTopBarSuggestions();
 	}, (folder != nullptr), animated);
 }
@@ -2352,6 +2485,7 @@ void Widget::changeOpenedForum(Data::Forum *forum, anim::type animated) {
 		_inner->changeOpenedForum(forum);
 		storiesToggleExplicitExpand(false);
 		updateFrozenAccountBar();
+		updateAeroVaultBar();
 		updateTopBarSuggestions();
 		updateStoriesVisibility();
 	}, (forum != nullptr), animated);
@@ -2370,6 +2504,7 @@ void Widget::changeOpenedCommunity(
 		_openedCommunity = community;
 		_inner->changeOpenedCommunity(community);
 		updateFrozenAccountBar();
+		updateAeroVaultBar();
 		updateTopBarSuggestions();
 		updateCommunityRequestsBubble();
 		updateCommunityAddChatButton();
@@ -4354,6 +4489,7 @@ bool Widget::applySearchState(SearchState state) {
 	}
 	if (queryEmptyChanged) {
 		_searchStateForTopBarSuggestion.fire(!_searchState.query.isEmpty());
+		updateAeroVaultBar();
 	}
 	_searchWithPostsPreview = computeSearchWithPostsPreview();
 	if (queryChanged) {
@@ -4812,14 +4948,22 @@ void Widget::updateControlsGeometry() {
 	if (_frozenAccountBar) {
 		_frozenAccountBar->resize(barw, _frozenAccountBar->height());
 	}
+	if (_aeroVaultBar) {
+		_aeroVaultBar->resize(scrollWidth, _aeroVaultBar->height());
+	}
 	_updateScrollGeometryCached = [=] {
 		const auto frozenBarTop = expandedStoriesTop
 			+ ((!_stories || _stories->isHidden()) ? 0 : _aboveScrollAdded);
 		if (_frozenAccountBar) {
 			_frozenAccountBar->move(0, frozenBarTop);
 		}
-		const auto moreChatsBarTop = frozenBarTop
+		const auto vaultBarTop = frozenBarTop
 			+ (_frozenAccountBar ? _frozenAccountBar->height() : 0);
+		if (_aeroVaultBar) {
+			_aeroVaultBar->move(0, vaultBarTop);
+		}
+		const auto moreChatsBarTop = vaultBarTop
+			+ (_aeroVaultBar ? _aeroVaultBar->height() : 0);
 		if (_moreChatsBar) {
 			_moreChatsBar->move(0, moreChatsBarTop);
 		}

@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/notifications_manager_default.h"
 
+#include "aerogram/aerogram_studio.h"
 #include "base/platform/base_platform_last_input.h"
 #include "base/call_delayed.h"
 #include "base/qt_signal_producer.h"
@@ -922,7 +923,9 @@ void Notification::updateNotifyDisplay() {
 		p.fillRect(st::notifyBorderWidth, h - st::notifyBorderWidth, w - st::notifyBorderWidth, st::notifyBorderWidth, st::notifyBorder);
 		p.fillRect(0, st::notifyBorderWidth, st::notifyBorderWidth, h - st::notifyBorderWidth, st::notifyBorder);
 
-		if (!options.hideNameAndPhoto) {
+		const auto isVaultHidden = AeroGram::Vault::IsHidden(
+			_history->peer->id.value);
+		if (!options.hideNameAndPhoto && !isVaultHidden) {
 			if (_fromScheduled && _history->peer->isSelf()) {
 				Ui::EmptyUserpic::PaintSavedMessages(p, st::notifyPhotoPos.x(), st::notifyPhotoPos.y(), width(), st::notifyPhotoSize);
 				_userpicLoaded = true;
@@ -943,7 +946,7 @@ void Notification::updateNotifyDisplay() {
 
 		QRect rectForName(st::notifyPhotoPos.x() + st::notifyPhotoSize + st::notifyTextLeft, st::notifyTextTop, itemWidth, st::semiboldFont->height);
 		const auto reminder = _fromScheduled && _history->peer->isSelf();
-		if (!options.hideNameAndPhoto) {
+		if (!options.hideNameAndPhoto && !isVaultHidden) {
 			if (_fromScheduled) {
 				static const auto emoji = Ui::Emoji::Find(QString::fromUtf8("\xF0\x9F\x93\x85"));
 				const auto size = Ui::Emoji::GetSizeNormal()
@@ -1021,15 +1024,32 @@ void Notification::updateNotifyDisplay() {
 		} else {
 			p.setFont(st::dialogsTextFont);
 			p.setPen(st::dialogsTextFgService);
+			const auto hiddenPreview = (isVaultHidden && !options.hideNameAndPhoto)
+				? (AeroGram::Studio::StealthModeEnabled()
+					? u"Yangi xabar"_q
+					: u"Maxfiy chatda yangi xabar"_q)
+				: tr::lng_notification_preview(tr::now);
 			p.drawText(
 				st::notifyPhotoPos.x() + st::notifyPhotoSize + st::notifyTextLeft,
 				st::notifyItemTop + st::semiboldFont->height + st::dialogsTextFont->ascent,
 				st::dialogsTextFont->elided(
-					tr::lng_notification_preview(tr::now),
+					hiddenPreview,
 					itemWidth));
 		}
 
 		const auto topicWithChat = [&]() -> TextWithEntities {
+			if (isVaultHidden) {
+				if (_item) {
+					return TextWithEntities{
+						AeroGram::Vault::FormatNotificationSender(_item)
+					};
+				}
+				return TextWithEntities{
+					AeroGram::Studio::StealthModeEnabled()
+						? _history->peer->name()
+						: (QString::fromUtf8("\xF0\x9F\x94\x92 ") + _history->peer->name())
+				};
+			}
 			const auto name = st::wrap_rtl(_history->peer->name());
 			return _topic
 				? _topic->titleWithIcon().append(u" ("_q + name + ')')

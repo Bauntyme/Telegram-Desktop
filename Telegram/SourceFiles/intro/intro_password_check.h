@@ -78,6 +78,7 @@ private:
 	object_ptr<Ui::LinkButton> _toRecover;
 	object_ptr<Ui::LinkButton> _toPassword;
 	mtpRequestId _sentRequest = 0;
+	bool _finishing = false;
 
 };
 

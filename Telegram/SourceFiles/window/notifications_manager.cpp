@@ -406,7 +406,8 @@ System::SkipState System::computeSkipState(
 		: notification.reactionOrVoteSender;
 	if (Core::Quitting()) {
 		return { SkipState::Skip };
-	} else if (AeroGram::Vault::IsHidden(thread->peer()->id.value)) {
+	} else if (AeroGram::Vault::IsHidden(thread->peer()->id.value)
+		&& (!messageType || !AeroGram::Studio::VaultSubtleNotify())) {
 		return { SkipState::Skip };
 	} else if (!Core::App().settings().notifyFromAll()
 		&& &thread->session().account() != &Core::App().domain().active()) {
@@ -1240,6 +1241,8 @@ Manager::DisplayOptions Manager::getNotificationOptions(
 		Data::ItemNotificationType type) const {
 	const auto hideEverything = Core::App().passcodeLocked()
 		|| forceHideDetails();
+	const auto isVaultHidden = item
+		&& AeroGram::Vault::IsHidden(item->history()->peer->id.value);
 	const auto view = Core::App().settings().notifyView();
 	const auto peer = item ? item->history()->peer.get() : nullptr;
 	const auto topic = item ? item->topic() : nullptr;
@@ -1248,12 +1251,15 @@ Manager::DisplayOptions Manager::getNotificationOptions(
 	result.hideNameAndPhoto = hideEverything
 		|| (view > Core::Settings::NotifyView::ShowName);
 	result.hideMessageText = hideEverything
+		|| isVaultHidden
 		|| (view > Core::Settings::NotifyView::ShowPreview);
 	result.hideMarkAsRead = result.hideMessageText
+		|| isVaultHidden
 		|| (type != Data::ItemNotificationType::Message)
 		|| !item
 		|| ((item->out() || peer->isSelf()) && item->isFromScheduled());
 	result.hideReplyButton = result.hideMarkAsRead
+		|| isVaultHidden
 		|| (!Data::CanSendTexts(peer)
 			&& (!topic || !Data::CanSendTexts(topic)))
 		|| peer->isBroadcast()
@@ -1458,6 +1464,13 @@ void Manager::notificationActivated(
 	if (const auto session = system()->findSession(id.contextId.sessionId)) {
 		const auto history = session->data().history(
 			id.contextId.peerId);
+		if (AeroGram::Vault::IsHidden(history->peer->id.value)) {
+			if (const auto window = history->session().tryResolveWindow()) {
+				window->widget()->showFromTray();
+				AeroGram::Vault::ShowVaultBox(window, false);
+			}
+			return;
+		}
 		const auto item = history->owner().message(
 			history->peer,
 			id.msgId);
@@ -1755,15 +1768,20 @@ void NativeManager::doShowNotification(NotificationFields &&fields) {
 	const auto options = getNotificationOptions(fields.item, type);
 	const auto item = fields.item;
 	const auto peer = item->history()->peer;
+	const auto isVaultHidden = AeroGram::Vault::IsHidden(peer->id.value);
 	const auto reactionFrom = fields.reactionFrom;
 	if (reactionFrom && options.hideNameAndPhoto) {
 		return;
 	}
 	const auto scheduled = !options.hideNameAndPhoto
+		&& !isVaultHidden
 		&& !reactionFrom
 		&& (item->out() || peer->isSelf())
 		&& item->isFromScheduled();
 	const auto subWithChat = [&] {
+		if (isVaultHidden) {
+			return AeroGram::Vault::FormatNotificationSender(item);
+		}
 		const auto name = peer->name();
 		const auto topic = item->topic();
 		const auto sublist = item->savedSublist();
@@ -1786,10 +1804,14 @@ void NativeManager::doShowNotification(NotificationFields &&fields) {
 		? ((!hideReactionSender && reactionFrom != peer)
 			? reactionFrom->name()
 			: QString())
-		: options.hideNameAndPhoto
+		: (options.hideNameAndPhoto || isVaultHidden)
 		? QString()
 		: item->notificationHeader();
-	const auto text = pollVote
+	const auto text = isVaultHidden && !options.hideNameAndPhoto
+		? (AeroGram::Studio::StealthModeEnabled()
+			? u"Yangi xabar"_q
+			: u"Maxfiy chatda yangi xabar"_q)
+		: pollVote
 		? TextWithPermanentSpoiler(ComposePollVoteNotification(
 			item,
 			fields.pollVoteOption,
@@ -1812,7 +1834,9 @@ void NativeManager::doShowNotification(NotificationFields &&fields) {
 			(fields.forwardedCount == 1));
 
 	// #TODO optimize
-	auto userpicView = item->history()->peer->createUserpicView();
+	auto userpicView = isVaultHidden
+		? PeerData::UserpicView()
+		: item->history()->peer->createUserpicView();
 	const auto owner = &item->history()->owner();
 	const auto withSound = fields.soundId
 		&& Core::App().settings().soundNotify();

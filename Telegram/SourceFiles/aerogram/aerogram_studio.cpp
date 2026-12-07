@@ -31,6 +31,7 @@ This file is part of AeroGram Desktop (based on Telegram Desktop).
 #include "data/data_user.h"
 #include "dialogs/dialogs_entry.h"
 #include "dialogs/dialogs_indexed_list.h"
+#include "dialogs/dialogs_key.h"
 #include "dialogs/dialogs_row.h"
 #include "history/history.h"
 #include "history/history_item.h"
@@ -121,6 +122,7 @@ struct StudioState {
 	bool loaded = false;
 	bool ghostBlur = false;
 	bool stealthMode = false;
+	bool vaultSubtleNotify = true;
 	bool screenshotProtection = false;
 	bool ghostDontRead = false;
 	bool ghostDontSendTyping = false;
@@ -202,6 +204,7 @@ void EnsureLoaded() {
 	const auto obj = doc.object();
 	s.ghostBlur = obj.value(u"ghostBlur"_q).toBool(false);
 	s.stealthMode = obj.value(u"stealthMode"_q).toBool(false);
+	s.vaultSubtleNotify = obj.value(u"vaultSubtleNotify"_q).toBool(true);
 	s.screenshotProtection = obj.value(u"screenshotProtection"_q).toBool(false);
 	s.ghostDontRead = obj.value(u"ghostDontRead"_q).toBool(false);
 	s.ghostDontSendTyping = obj.value(u"ghostDontSendTyping"_q).toBool(false);
@@ -242,6 +245,7 @@ void SaveConfig() {
 	QJsonObject obj;
 	obj.insert(u"ghostBlur"_q, s.ghostBlur);
 	obj.insert(u"stealthMode"_q, s.stealthMode);
+	obj.insert(u"vaultSubtleNotify"_q, s.vaultSubtleNotify);
 	obj.insert(u"screenshotProtection"_q, s.screenshotProtection);
 	obj.insert(u"ghostDontRead"_q, s.ghostDontRead);
 	obj.insert(u"ghostDontSendTyping"_q, s.ghostDontSendTyping);
@@ -544,13 +548,17 @@ void AddChatPickerBox(
 			State().hiddenPeers.emplace(peer->id.value);
 			SaveConfig();
 			history->updateChatListExistence();
+			if (controller->activeChatCurrent().history() == history) {
+				controller->clearSectionStack();
+			}
+			Vault::NotifyChanged();
 			controller->showToast(u"Chat Maxfiy Seyfga yashirildi"_q);
 			if (const auto strong = weak.get()) {
 				strong->closeBox();
 			}
 			Vault::ShowVaultBox(controller, true);
 		});
-		if (++shownCount >= 35) {
+		if (++shownCount >= 100) {
 			break;
 		}
 	}
@@ -611,6 +619,12 @@ void BuildVaultBox(
 	} else {
 		for (const auto rawId : ids) {
 			const auto peer = controller->session().data().peer(PeerId(rawId));
+			const auto history = controller->session().data().historyLoaded(PeerId(rawId));
+			const auto unread = history ? history->unreadCount() : 0;
+			const auto unreadMark = history && history->unreadMark();
+			const auto openLabel = (unread > 0)
+				? u"%1 yangi · Ochish"_q.arg(unread)
+				: (unreadMark ? u"Yangi · Ochish"_q : u"Ochish"_q);
 			const auto name = peer->isSelf()
 				? tr::lng_saved_messages(tr::now)
 				: (peer->name().isEmpty()
@@ -619,7 +633,7 @@ void BuildVaultBox(
 			Settings::AddButtonWithLabel(
 				content,
 				rpl::single(name),
-				rpl::single(u"Ochish"_q),
+				rpl::single(openLabel),
 				st::settingsButton,
 				{ &st::menuIconProfile }
 			)->setClickedCallback([=, weak = base::make_weak(box)] {
@@ -639,6 +653,7 @@ void BuildVaultBox(
 				State().hiddenPeers.remove(rawId);
 				SaveConfig();
 				controller->session().data().history(PeerId(rawId))->updateChatListExistence();
+				Vault::NotifyChanged();
 				controller->showToast(u"Chat umumiy ro‘yxatga qaytarildi"_q);
 				if (const auto strong = weak.get()) {
 					strong->closeBox();
@@ -928,6 +943,17 @@ void BuildStudioBox(
 			controller->showToast(enabled
 				? u"Stealth Mode yoqildi — yashirin chatlar soni berkitildi"_q
 				: u"Stealth Mode o‘chirildi"_q);
+		});
+
+	addToggle(
+		u"Seyf xabarlari (ixcham bildirishnoma)"_q,
+		st::menuIconMarkUnread,
+		Studio::VaultSubtleNotify(),
+		[=](bool enabled) {
+			Studio::SetVaultSubtleNotify(enabled);
+			controller->showToast(enabled
+				? u"Seyf chatlaridan matnsiz ixcham xabar ko‘rsatkichi yoqildi"_q
+				: u"Seyf bildirishnomalari o‘chirildi"_q);
 		});
 
 	Settings::AddButtonWithLabel(
@@ -1238,7 +1264,16 @@ bool StealthModeEnabled() {
 }
 
 void SetStealthModeEnabled(bool enabled) {
-	SetBool(State().stealthMode, enabled);
+	SetBool(State().stealthMode, enabled, Vault::NotifyChanged);
+}
+
+bool VaultSubtleNotify() {
+	EnsureLoaded();
+	return State().vaultSubtleNotify;
+}
+
+void SetVaultSubtleNotify(bool enabled) {
+	SetBool(State().vaultSubtleNotify, enabled, Vault::NotifyChanged);
 }
 
 bool ScreenshotProtectionEnabled() {
@@ -1421,21 +1456,13 @@ void ApplyStartupOptimizations() {
 	tgcalls::SetAeroHdCallBoost(State().hdCallQuality);
 	if (State().lowMemoryMode) {
 		QPixmapCache::setCacheLimit(4096);
-		TrimMemoryNow(false);
 	}
 }
 
 void TrimMemoryNow([[maybe_unused]] bool aggressive) {
-	QPixmapCache::clear();
-#ifdef Q_OS_WIN
-	::HeapCompact(::GetProcessHeap(), 0);
-	if (aggressive || LowMemoryMode()) {
-		::SetProcessWorkingSetSize(
-			::GetCurrentProcess(),
-			static_cast<SIZE_T>(-1),
-			static_cast<SIZE_T>(-1));
+	if (aggressive || State().lowMemoryMode) {
+		QPixmapCache::clear();
 	}
-#endif // Q_OS_WIN
 }
 
 void ResetAllSettings() {
@@ -1443,6 +1470,7 @@ void ResetAllSettings() {
 	auto &s = State();
 	s.ghostBlur = false;
 	s.stealthMode = false;
+	s.vaultSubtleNotify = true;
 	s.screenshotProtection = false;
 	s.ghostDontRead = false;
 	s.ghostDontSendTyping = false;
@@ -1463,6 +1491,7 @@ void ResetAllSettings() {
 	ScreenshotStream().fire_copy(false);
 	SyncGhostOnlineStatus(false);
 	RefreshActiveWindowReadState();
+	Vault::NotifyChanged();
 	RepaintAllWindows();
 }
 
@@ -2020,6 +2049,11 @@ void SaveItemToSavedMessages(
 
 namespace Vault {
 
+rpl::event_stream<> &VaultChanges() {
+	static rpl::event_stream<> instance;
+	return instance;
+}
+
 bool HasPin() {
 	EnsureLoaded();
 	return !State().pinHash.isEmpty();
@@ -2045,6 +2079,100 @@ std::vector<uint64> HiddenPeerIds() {
 		State().hiddenPeers.end());
 }
 
+UnreadSummary CollectUnreadSummary(not_null<Main::Session*> session) {
+	EnsureLoaded();
+	auto result = UnreadSummary();
+	int64 latestDate = -1;
+	for (const auto rawId : State().hiddenPeers) {
+		const auto history = session->data().historyLoaded(PeerId(rawId));
+		if (!history) {
+			continue;
+		}
+		const auto unread = history->unreadCount();
+		const auto mark = history->unreadMark();
+		if (unread <= 0 && !mark) {
+			continue;
+		}
+		++result.unreadChats;
+		result.totalUnread += (unread > 0) ? unread : 1;
+
+		const auto last = history->lastMessage();
+		const auto date = last ? int64(last->date()) : int64(0);
+		if (date >= latestDate) {
+			latestDate = date;
+			const auto peer = history->peer;
+			const auto chatName = peer->isSelf()
+				? tr::lng_saved_messages(tr::now)
+				: (peer->shortName().isEmpty()
+					? peer->name()
+					: peer->shortName());
+			auto senderLabel = chatName;
+			if (last
+				&& !last->out()
+				&& last->from()
+				&& last->from() != peer
+				&& !peer->isBroadcast()) {
+				const auto fromName = last->from()->shortName().isEmpty()
+					? last->from()->name()
+					: last->from()->shortName();
+				if (!fromName.isEmpty()) {
+					senderLabel = u"%1 · %2"_q.arg(fromName, chatName);
+				}
+			}
+			result.latestSender = senderLabel.isEmpty()
+				? u"Chat #%1"_q.arg(rawId)
+				: senderLabel;
+			result.latestPeerId = rawId;
+		}
+	}
+	return result;
+}
+
+QString CompactUnreadText(const UnreadSummary &summary, bool stealth) {
+	if (!summary.unreadChats) {
+		return QString();
+	}
+	if (stealth) {
+		return (summary.unreadChats > 1)
+			? u"• %1 (+%2)"_q.arg(summary.latestSender).arg(summary.unreadChats - 1)
+			: u"• %1"_q.arg(summary.latestSender);
+	}
+	const auto lockPrefix = QString::fromUtf8("\xF0\x9F\x94\x92 ");
+	return (summary.unreadChats > 1)
+		? u"%1%2 (+%3)"_q.arg(lockPrefix, summary.latestSender).arg(summary.unreadChats - 1)
+		: u"%1%2"_q.arg(lockPrefix, summary.latestSender);
+}
+
+QString FormatNotificationSender(not_null<HistoryItem*> item) {
+	const auto peer = item->history()->peer;
+	const auto chatName = peer->isSelf()
+		? tr::lng_saved_messages(tr::now)
+		: peer->name();
+	auto label = chatName;
+	if (!item->out()
+		&& item->from()
+		&& item->from() != peer
+		&& !peer->isBroadcast()) {
+		const auto fromName = item->from()->shortName().isEmpty()
+			? item->from()->name()
+			: item->from()->shortName();
+		if (!fromName.isEmpty()) {
+			label = u"%1 · %2"_q.arg(fromName, chatName);
+		}
+	}
+	return Studio::StealthModeEnabled()
+		? label
+		: (QString::fromUtf8("\xF0\x9F\x94\x92 ") + label);
+}
+
+rpl::producer<> Changed() {
+	return VaultChanges().events();
+}
+
+void NotifyChanged() {
+	VaultChanges().fire({});
+}
+
 void ToggleHidden(
 		not_null<Window::SessionController*> controller,
 		not_null<History*> history) {
@@ -2054,6 +2182,7 @@ void ToggleHidden(
 		State().hiddenPeers.remove(rawId);
 		SaveConfig();
 		history->updateChatListExistence();
+		Vault::NotifyChanged();
 		controller->showToast(u"Chat umumiy ro‘yxatga qaytarildi"_q);
 		return;
 	}
@@ -2062,6 +2191,10 @@ void ToggleHidden(
 		State().hiddenPeers.emplace(rawId);
 		SaveConfig();
 		history->updateChatListExistence();
+		if (controller->activeChatCurrent().history() == history) {
+			controller->clearSectionStack();
+		}
+		Vault::NotifyChanged();
 		controller->showToast(
 			u"Chat Maxfiy Seyfga yashirildi — Qidiruvga PIN yozing yoki Ctrl+Shift+H bosing"_q);
 	};

@@ -455,7 +455,7 @@ jobs:
         shell: bash
         run: |
           cd "$TBUILD/Telegram-Desktop/Telegram/ThirdParty/tgcalls"
-          git apply ../../build/aerogram_tgcalls.patch
+          git apply --ignore-space-change ../../build/aerogram_tgcalls.patch
 
       - name: Setup SDK, NuGet, and Cache Key
         shell: bash
@@ -530,9 +530,9 @@ jobs:
             choco install innosetup -y --no-progress
           }
           & $iscc `
-            "/dMyAppVersion=7.4.7" `
-            "/dMyAppVersionZero=7.4.7.0" `
-            "/dMyAppVersionFull=7.4.7" `
+            "/dMyAppVersion=7.5.1" `
+            "/dMyAppVersionZero=7.5.1.0" `
+            "/dMyAppVersionFull=7.5.1" `
             "/dReleasePath=$relDir" `
             "/dMyBuildTarget=win64" `
             "$repoDir\Telegram\build\setup.iss"

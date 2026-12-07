@@ -257,6 +257,8 @@ private:
 	void updateCommunityOverlaysVisibility();
 	[[nodiscard]] bool communityOverlaysShown() const;
 	void updateFrozenAccountBar();
+	void setupAeroVaultBar();
+	void updateAeroVaultBar();
 	void updateControlsVisibility(bool fast = false);
 	[[nodiscard]] bool showingSuggestionsDuringWidthAnimation() const;
 	[[nodiscard]] bool searchHidesTopBarContent() const;
@@ -345,6 +347,10 @@ private:
 	const int _narrowWidth = 0;
 
 	std::unique_ptr<Ui::AbstractButton> _frozenAccountBar;
+	std::unique_ptr<Ui::AbstractButton> _aeroVaultBar;
+	QString _aeroVaultBarText;
+	int _aeroVaultBarUnread = 0;
+	bool _aeroVaultBarStealth = false;
 
 	object_ptr<Ui::RpWidget> _searchControls;
 	object_ptr<HistoryView::TopBarWidget> _subsectionTopBar = { nullptr };

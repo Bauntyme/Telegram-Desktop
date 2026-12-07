@@ -2407,6 +2407,9 @@ void History::setUnreadCount(int newUnreadCount) {
 	if (isLinkedCommunityMember()) {
 		_communityInfo->oneUnreadStateChanged();
 	}
+	if (AeroGram::Vault::IsHidden(peer->id.value)) {
+		AeroGram::Vault::NotifyChanged();
+	}
 }
 
 void History::setUnreadMark(bool unread) {
@@ -2421,6 +2424,9 @@ void History::setUnreadMark(bool unread) {
 	Thread::setUnreadMarkFlag(unread);
 	if (isLinkedCommunityMember()) {
 		_communityInfo->oneUnreadStateChanged();
+	}
+	if (AeroGram::Vault::IsHidden(peer->id.value)) {
+		AeroGram::Vault::NotifyChanged();
 	}
 }
 

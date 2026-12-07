@@ -134,11 +134,22 @@ void PasswordCheckWidget::cancelled() {
 void PasswordCheckWidget::pwdSubmitDone(
 		bool recover,
 		const MTPauth_Authorization &result) {
+	if (_finishing) {
+		return;
+	}
+	_finishing = true;
 	_sentRequest = 0;
+	std::fill(_passwordHash.begin(), _passwordHash.end(), bytes::type{ 0 });
+	_passwordHash.clear();
 	if (recover) {
 		cSetPasswordRecovered(true);
 	}
-	finish(result);
+	_pwdField->setText(QString());
+	_codeField->setText(QString());
+	crl::on_main(this, [=, auth = result] {
+		_finishing = false;
+		finish(auth);
+	});
 }
 
 void PasswordCheckWidget::pwdSubmitFail(const MTP::Error &error) {
@@ -365,7 +376,7 @@ void PasswordCheckWidget::updateDescriptionText() {
 }
 
 void PasswordCheckWidget::submit() {
-	if (_sentRequest) {
+	if (_finishing || _sentRequest) {
 		return;
 	}
 	if (_pwdField->isHidden()) {
